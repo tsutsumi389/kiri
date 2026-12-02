@@ -316,6 +316,8 @@ pub struct InfoReport {
     /// モデルが走ったときだけ出る。`--segment off`（既定）ではキーごと無い
     #[serde(skip_serializing_if = "Option::is_none")]
     pub segment: Option<SegmentReport>,
+    /// 素材の出来。商品の領域は主体の矩形（信頼度 High のとき）か画像全体
+    pub quality: QualityReport,
     pub warnings: Vec<Warning>,
 }
 
@@ -557,6 +559,38 @@ pub struct ProcessReport {
     pub rotate: Option<RotateReport>,
     pub elapsed_ms: u128,
     pub warnings: Vec<Warning>,
+}
+
+/// 素材そのものの出来（`kiri::quality`、Phase 38）。`info` と `cutout` が返す。
+///
+/// **測れなかった値は null で、キーは常に出す**（`mask.*` と同じ規約）。null は
+/// 「問題が無かった」ではなく「測る材料が無かった」——エッジが 1 本も無い
+/// 模様の無い商品、平らな所の無い画像、64px に満たない画像がそうなる。
+/// 未測定を合格と混ぜないので、null のときは対応する警告も出ない。
+#[derive(Debug, Clone, Serialize)]
+pub struct QualityReport {
+    /// 商品の領域をどこから取ったか（"mask" / "subject" / "alpha" / "image"）
+    pub measured_on: &'static str,
+    /// 立ち上がり幅を測ったエッジの本数
+    pub edge_count: usize,
+    /// 商品のエッジの 10–90% の立ち上がり幅の中位値（長辺 1000px 換算の px）
+    pub edge_spread: Option<f64>,
+    /// 同じ中位値を素材の px で
+    pub edge_spread_px: Option<f64>,
+    /// 測れたセルのうち、ぼけているセルの割合
+    pub blurred_share: Option<f64>,
+    /// 実効の長辺(px)。スペクトルの打ち切りから推定する
+    pub effective_long_side: Option<u32>,
+    /// 実効の長辺 / 実際の長辺
+    pub effective_ratio: Option<f64>,
+    /// JPEG の 8x8 格子の境の段差 / 格子の中の段差（平らな所だけで測る）
+    pub jpeg_blocking: Option<f64>,
+    /// 同じ 2 つの段差の差（輝度 0〜255）。比が大きくても段差が小さければ見えない
+    pub jpeg_blocking_step: Option<f64>,
+    /// キャンバスへ置いた中身の、実効解像度に対する倍率（`cutout` でキャンバスを
+    /// 使ったときだけ出る。`canvas` ブロックと同じ規約）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_scale: Option<f64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1022,6 +1056,8 @@ pub struct CutoutReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rotate: Option<RotateReport>,
     pub mask: MaskReport,
+    /// 素材の出来。商品の領域は最終マスクの前景（座標は `mask` と同じ回す前の入力）
+    pub quality: QualityReport,
     /// `--fail-on` を渡したときだけ出る。`optimize` / `segment` と同じ規約で
     /// キーごと現れない——**渡さない実行の結果 JSON は 1 バイトも変わらない。**
     ///
@@ -1521,8 +1557,16 @@ pub struct FieldEntry {
     pub appears_in: Vec<&'static str>,
     /// 値の種類。**語彙はこの一覧がすべてである**——`ratio` / `delta_e` /
     /// `gradient` / `px` / `px_at_1000` / `deg` / `deg_or_auto` / `ms` / `count` /
-    /// `quality` / `gain` / `stops` / `bool` / `enum` / `path` / `text` / `list` /
-    /// `normalized_bbox`。
+    /// `quality` / `gain` / `stops` / `factor` / `luma` / `bool` / `enum` / `path` /
+    /// `text` / `list` / `normalized_bbox`。
+    ///
+    /// `factor` は**1 を超えるのが普通の比**である（`quality.jpeg_blocking` は境と
+    /// 中の段差の比、`quality.output_scale` は中身の倍率）。`gain` と分けるのは、
+    /// 画素へ掛ける量ではなく測った比だからである
+    ///
+    /// `luma` は**sRGB の符号値の上の輝度の差（0〜255）**である
+    /// （`quality.jpeg_blocking_step`）。`delta_e` と分けるのは、色差ではなく
+    /// 明るさの段差だからである
     ///
     /// `gain` は**線形 RGB へ掛ける倍率**である（`color.gain`）。`ratio` と
     /// 分けるのは値域が違うためで、1 を超える値が正常なものを 0-1 の割合と

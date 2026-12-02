@@ -413,6 +413,10 @@ sRGB のまま比べると**ガンマぶんだけ暗い側へ偏る**（黒い�
 | `TEXT_NOT_RENDERED` | `compose` の文字が 1 画素も描かれなかった。`rect` がキャンバスの外にあるか、字体にその文字のグリフが無い |
 | `FONT_GLYPHS_MISSING` | `compose` が要求した字体に、spec の文字のグリフが無い。描けば豆腐が並ぶ（`data.missing` が欠けている文字を言う） |
 | `FONT_WEIGHT_UNAVAILABLE` | `compose` の文字の `weight`（`data.requested`）に合う face が字体に無く、別の太さ（`data.actual`）で描かれる。太さは合成しないので `weight` を変えても絵が変わらない。可変フォントは wght 軸の範囲の中なら出ない |
+| `SOURCE_BLURRY` | 素材の商品の領域がぼけている（ピンボケ・被写界深度）。`data.regions` が悪い順の区間と、そこでの立ち上がり幅を言う（[素材の出来を測る](#素材の出来を測るquality)） |
+| `SOURCE_LOW_EFFECTIVE_RESOLUTION` | 素材の中身の解像度が画素数より低い（拡大済みの素材）。`data.effective_long_side` が実効の長辺 |
+| `SOURCE_JPEG_BLOCKING` | 素材に JPEG の 8x8 のブロックが出ている（強い圧縮か再圧縮） |
+| `OUTPUT_UPSCALED` | キャンバス配置で、中身を実効解像度より大きく引き伸ばした（画素の倍率は 1 以下で `CANVAS_UPSCALED` は出ていない） |
 
 この表は `kiri schema --json` の `warnings[]` が同じものを返す。**README を読ませる
 代わりにそれを引けばよい。**

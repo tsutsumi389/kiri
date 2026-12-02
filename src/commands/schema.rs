@@ -1979,6 +1979,185 @@ fn fields() -> Vec<FieldEntry> {
             ),
         },
         FieldEntry {
+            path: "quality.measured_on",
+            appears_in: both(),
+            unit: "enum",
+            nullable: false,
+            null_means: None,
+            warns: vec![],
+            gates: None,
+            summary: "素材の出来を測った商品の領域をどこから取ったか（mask / subject / image）",
+            notes: Some(
+                "cutout は最終マスクの前景（mask.* と同じマスク）、info は subject の矩形\
+                 （confidence が high のとき）か画像全体（image）。kiri lint も同じ測り方で\
+                 警告だけを出し（アルファがあれば alpha、無ければ image）、passed には入れない\
+                 ——規格の合否と素材の出来は別物である。**quality.* は素材（入力の画素）\
+                 そのものの出来で、切り方では動かない。** 直す手は kiri の外（撮り直し・\
+                 元ファイル）にあるので、--fail-on default にも --optimize の門にも入らない。\
+                 見たいときは --fail-on blurred_share>0.25 のように明示する",
+            ),
+        },
+        FieldEntry {
+            path: "quality.edge_count",
+            appears_in: both(),
+            unit: "count",
+            nullable: false,
+            null_means: None,
+            warns: vec![],
+            gates: None,
+            summary: "立ち上がり幅を測ったエッジの本数",
+            notes: Some(
+                "段差が輝度 40 以上あるエッジだけを数える。0 なら edge_spread と blurred_share \
+                 は null で、ぼけの警告は出ない（模様の無い白い商品が白い背景に載っていると\
+                 ここが 0 になる。測れないことを合格と混ぜない）",
+            ),
+        },
+        FieldEntry {
+            path: "quality.edge_spread",
+            appears_in: both(),
+            unit: "px_at_1000",
+            nullable: true,
+            null_means: Some("測れるエッジが 1 本も無かった。0（鋭い）ではない"),
+            warns: vec![],
+            gates: None,
+            summary: "商品の輪郭と内部の強いエッジの 10–90% の立ち上がり幅の中位値",
+            notes: Some(
+                "長辺 1000px へ縮めたときの px。鮮明な実写で 0.8 前後、σ 1px（長辺 1000px \
+                 換算）のガウスぼかしで 2.5 前後になる。**分散や勾配の強さではなく幅を測る**\
+                 ——模様の無い商品は鮮明でも勾配が小さい。全体の中位値なので、商品の一部だけが\
+                 ぼけている（被写界深度）ときはここは小さいままで、blurred_share と \
+                 SOURCE_BLURRY の data.regions が言う",
+            ),
+        },
+        FieldEntry {
+            path: "quality.edge_spread_px",
+            appears_in: both(),
+            unit: "px",
+            nullable: true,
+            null_means: Some("測れるエッジが 1 本も無かった"),
+            warns: vec![],
+            gates: None,
+            summary: "edge_spread と同じ中位値を素材の px で",
+            notes: Some(
+                "大きな素材は整数倍の箱で長辺 1500〜3000px へ縮めてから測るので、鮮明な\
+                 素材でも 1.5 × 縮めた倍率 px ほどになる（24.5MP で 4〜5px）。撮り直しの\
+                 判断には、どれだけ縮めれば気にならなくなるかが要るので両方を返す",
+            ),
+        },
+        FieldEntry {
+            path: "quality.blurred_share",
+            appears_in: both(),
+            unit: "ratio",
+            nullable: true,
+            null_means: Some(
+                "エッジを 16 本以上持つセルが 4 つに満たなかった。0（ぼけていない）ではない",
+            ),
+            warns: vec![FieldThreshold {
+                code: WarningCode::SourceBlurry,
+                operator: "gt",
+                threshold: crate::quality::BLURRED_SHARE_WARN,
+            }],
+            gates: None,
+            summary: "商品の領域のセルのうち、ぼけているセルの割合",
+            notes: Some(
+                "セルは長辺 1000px 換算で 64px の格子（mask.* の data.regions と同じ）。\
+                 エッジを 16 本以上持つセルだけを数え、そのうち半分を超えるエッジが\
+                 「長辺 1000px 換算で 2px を超え、かつ測った面で 2.5px を超える」幅を持つ\
+                 セルをぼけていると呼ぶ。後ろの条件は縮めただけの鮮明な素材を守る\
+                 （小さい素材は換算の幅が大きく出る）。**SOURCE_BLURRY が出たときは \
+                 data.regions が場所を言う**——ぼけているセルを束ねた区間を悪い順に最大 \
+                 5 個、bbox・normalized_bbox・score（区間の中でぼけているエッジの割合）・\
+                 edge_spread / edge_spread_px（区間の中の幅の中位値）で返す",
+            ),
+        },
+        FieldEntry {
+            path: "quality.effective_long_side",
+            appears_in: both(),
+            unit: "px",
+            nullable: true,
+            null_means: Some(
+                "スペクトルを測るタイルが取れなかった（エッジが無いか、64px に満たない画像）",
+            ),
+            warns: vec![],
+            gates: None,
+            summary: "中身の細かさから見た実効の長辺。原寸のタイルのパワースペクトルが低域から \
+                      25dB 落ちる周波数から推定する",
+            notes: Some(
+                "SOURCE_LOW_EFFECTIVE_RESOLUTION は effective_ratio が 0.75 を下回り、かつ\
+                 ここが 1500 を下回るときに出る（SOURCE_BLURRY が出ていれば出さない——\
+                 ボケも高域を消すので、同じ原因を 2 つの code で言わない）。\
+                 **スマートフォンの写真は画素数より小さく出る**（24.5MP の実写で 0.52）。\
+                 長辺が 1500 以上残っていれば警告しないのはそのためである。\
+                 拡大の推定は甘い側に出る（2 倍に拡大した素材で 0.51〜0.56）",
+            ),
+        },
+        FieldEntry {
+            path: "quality.effective_ratio",
+            appears_in: both(),
+            unit: "ratio",
+            nullable: true,
+            null_means: Some("スペクトルを測るタイルが取れなかった"),
+            warns: vec![],
+            gates: None,
+            summary: "effective_long_side / 実際の長辺",
+            notes: Some(
+                "SOURCE_LOW_EFFECTIVE_RESOLUTION は複合条件なので warns に載せない——ここが 0.75 を\
+                 下回り、effective_long_side が 1500 を下回り、SOURCE_BLURRY が出ていないとき\
+                 に出る（effective_long_side の notes）",
+            ),
+        },
+        FieldEntry {
+            path: "quality.jpeg_blocking",
+            appears_in: both(),
+            unit: "factor",
+            nullable: true,
+            null_means: Some(
+                "平らな所が無かった（どの位置も隣の段差が輝度 2 を超える）か、完全に平らな画像",
+            ),
+            warns: vec![],
+            gates: None,
+            summary: "JPEG の 8x8 格子の境の段差 / 格子の中の段差（平らな所だけ、画像全体で）",
+            notes: Some(
+                "格子の位置は横と縦で別々に、8 通りのずれから探す（EXIF の向きや切り詰めで\
+                 ずれる）。JPEG でない画像は 1 前後、品質 90〜95 の JPEG で 1.4〜1.6、\
+                 品質 75 で 1.9〜2.5。形式では分岐しない（PNG でも JPEG を経ていれば出る）。\
+                 SOURCE_JPEG_BLOCKING は複合条件なので warns に載せない——ここが 1.75 を\
+                 超え、かつ jpeg_blocking_step が 1.0 以上あるときに出る",
+            ),
+        },
+        FieldEntry {
+            path: "quality.jpeg_blocking_step",
+            appears_in: both(),
+            unit: "luma",
+            nullable: true,
+            null_means: Some("jpeg_blocking が測れなかった"),
+            warns: vec![],
+            gates: None,
+            summary: "格子の境の段差の平均 − 格子の中の段差の平均（輝度 0〜255）",
+            notes: Some(
+                "比だけでは、完全に平らな合成画像で輝度 0.2 の段差が 10 倍に見える。見えるのは\
+                 段差そのものなので、SOURCE_JPEG_BLOCKING にはこれが 1.0 以上あることも要る\
+                 （実写の JPEG 品質 75 で 1.2〜2.2、品質 90〜95 で 0.7〜1.1）",
+            ),
+        },
+        FieldEntry {
+            path: "quality.output_scale",
+            appears_in: vec!["cutout"],
+            unit: "factor",
+            nullable: true,
+            null_means: Some("キャンバスを使わなかった（キーごと現れない）"),
+            warns: vec![],
+            gates: None,
+            summary: "キャンバスへ置いた中身の、実効解像度に対する倍率（canvas.scale / effective_ratio）",
+            notes: Some(
+                "--canvas か --profile でキャンバスへ置いたときだけ出る。canvas.scale は画素の\
+                 倍率で、拡大済みの素材を縮めて置いても、中身はここが言う倍率で引き伸ばされて\
+                 いる。OUTPUT_UPSCALED は複合条件なので warns に載せない——ここが 1.5 を\
+                 超え、canvas.scale が 1 以下（CANVAS_UPSCALED が出ていない）で、\
+                 SOURCE_BLURRY も出ていないときだけ出る",
+            ),
+        },
+        FieldEntry {
             path: "constraints.sources",
             appears_in: vec!["cutout"],
             unit: "list",

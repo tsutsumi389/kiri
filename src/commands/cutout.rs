@@ -341,6 +341,12 @@ pub fn run(args: &CutoutArgs) -> Result<CutoutReport> {
         },
     );
 
+    // **素材の出来は、元画像を手放す前に測る。** 商品の領域は最終マスクの前景で、
+    // 解き直し（`--edge-repair`）と窪みの埋め戻しが済んだ後のもの——`mask.*` と
+    // 同じマスクである。色の正規化を当てた実行では、正した後の画素で測る
+    // （以降の数値はすべてそうである）
+    let quality = crate::quality::measure(&loaded.image, crate::quality::Area::Mask(&result.mask));
+
     // **元画像はここで手放す。** この先で元の画素を読むのは `--preview` の
     // 並べた図だけで、配置・影・書き出しはどれも切り抜いた結果のほうを使う。
     // 抱えたままだと、24.5MP では 98MB が書き出しの山（切り抜いた画像と
@@ -392,6 +398,9 @@ pub fn run(args: &CutoutArgs) -> Result<CutoutReport> {
     // 「20 通りの中で選ばれた 1 つの見立てで測れなかった」という順に読める
     warnings.extend(rotate_auto_warning);
     warnings.append(&mut result.warnings);
+    // **素材の出来は切り抜きの警告の後に置く。** 切り方の警告は kiri の中で
+    // 直せる手を持つが、こちらは素材そのものの話で、直す手は kiri の外にある
+    warnings.extend(quality.warnings());
 
     // **切り抜いてから回す。** 逆順にすると、回転が四隅に作った透過の余白が
     // 画像の外周に乗り、背景推定がその余白を背景色の標本として数える
@@ -458,6 +467,18 @@ pub fn run(args: &CutoutArgs) -> Result<CutoutReport> {
         }
         None => (None, None, None, None),
     };
+    // **中身の倍率は配置が決まってから測る。** 画素の倍率（`canvas.scale`）を
+    // 実効解像度で割り戻す。`CANVAS_UPSCALED` が出ていれば言わない（同じ拡大を
+    // 2 つの code で言わない。`Quality::output_warning` の doc）
+    let output_scale = canvas.as_ref().map(|c| quality.output_scale(c.scale));
+    if let Some(c) = canvas.as_ref() {
+        let upscaled = warnings
+            .iter()
+            .any(|w| w.code == WarningCode::CanvasUpscaled);
+        if !upscaled {
+            warnings.extend(quality.output_warning(c.scale));
+        }
+    }
     let final_image = placed.as_ref().unwrap_or(&result.image);
 
     // 付随出力は本出力の後に書かれるので、派生のパスと重なっていないかを
@@ -543,7 +564,11 @@ pub fn run(args: &CutoutArgs) -> Result<CutoutReport> {
     // 見るので、`compliance.checks[].actual` と `mask.*` は必ず同じ数になる。
     // 書式の検査はここではなく clap（CLI）と `to_cutout_args`（spec）で
     // 済んでいる——切り抜きを回し切ってから綴り違いに気づく形にしない
-    let compliance = args.fail_on.as_ref().map(|f| f.evaluate(&mask, &warnings));
+    let quality = quality.report(output_scale);
+    let compliance = args
+        .fail_on
+        .as_ref()
+        .map(|f| f.evaluate_with(&mask, Some(&quality), &warnings));
 
     Ok(CutoutReport {
         schema_version: SCHEMA_VERSION,
@@ -636,6 +661,7 @@ pub fn run(args: &CutoutArgs) -> Result<CutoutReport> {
         // 「回さなかった」と「回せない（古い版）」を `null` で混ぜない
         rotate: rotation,
         mask,
+        quality,
         compliance,
         canvas,
         shadow,

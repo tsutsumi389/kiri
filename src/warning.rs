@@ -213,6 +213,18 @@ warning_catalog! {
     ProfileMaxBytesExceeded = "PROFILE_MAX_BYTES_EXCEEDED"
         => "compose が書いたバイト数（data.bytes）が --profile の上限（data.max_bytes）を超えた",
         remedy: Some("PNG / WebP（どちらも可逆）なら出力先の拡張子を .jpg か .avif にする。JPEG / AVIF なら --quality を下げ、それでも収まらなければ canvas を小さくする"),
+    SourceBlurry = "SOURCE_BLURRY"
+        => "素材の商品の領域がぼけている（ピンボケ・被写界深度）。data.blurred_share がぼけているセルの割合、data.regions が悪い順の区間と、その区間のエッジの立ち上がり幅（edge_spread は長辺 1000px 換算、edge_spread_px は素材の px）を言う",
+        remedy: Some("数値の調整でも切り抜きでも直らない（kiri は鮮鋭化しない）。ピントを商品に合わせて撮り直すか、縮小・加工する前の元ファイルを使う。data.regions が商品の一部だけなら被写界深度なので、絞りを絞るか商品から離れて撮り直す。ぬいぐるみや布の毛羽のように柔らかいのが正しい素材でも出ることがあり、そのときは区間を目で見て採否を決める"),
+    SourceLowEffectiveResolution = "SOURCE_LOW_EFFECTIVE_RESOLUTION"
+        => "素材の中身の解像度が画素数より低い（拡大済みの素材）。data.effective_long_side が実効の長辺(px)。SOURCE_BLURRY が出ているときは出さない",
+        remedy: Some("拡大する前の元ファイル（撮影したままの画像）を使う。無ければ、出力の長辺を data.effective_long_side 以下に抑える（--canvas を小さくする）。それ以上に大きく書いても細部は増えない"),
+    SourceJpegBlocking = "SOURCE_JPEG_BLOCKING"
+        => "素材に JPEG の 8x8 のブロックが出ている（強い圧縮か再圧縮）。data.jpeg_blocking が格子の境と中の段差の比",
+        remedy: Some("素材（info / cutout）なら、圧縮する前の元ファイル（撮影したままの画像か、品質を落とす前の書き出し）を使う。kiri で書き直してもブロックは消えない。完成品（lint）なら、それを書いたときの --quality を上げるか、出力先を .png / .webp にして書き直す"),
+    OutputUpscaled = "OUTPUT_UPSCALED"
+        => "キャンバス配置で、素材の中身を実効解像度より大きく引き伸ばした（画素の倍率は 1 以下で CANVAS_UPSCALED は出ていない）。data.output_scale が中身の倍率",
+        remedy: Some("--canvas を小さくするか --fill-ratio を下げて、data.output_scale が 1 以下になる大きさにする。--profile の canvas は商品の画素の長辺で段を選ぶので、拡大済みの素材では --canvas を明示する。大きさを変えられなければ、実効解像度の高い素材を使う"),
 }
 
 impl Serialize for WarningCode {

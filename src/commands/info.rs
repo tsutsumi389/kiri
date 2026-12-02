@@ -82,6 +82,18 @@ pub fn run(args: &InfoArgs) -> Result<InfoReport> {
     // 求めたのに `flat` と出ている理由は、この 1 行にしか書いていない
     warnings.extend(analysis.field_skipped.clone());
 
+    // **素材の出来は切り抜きの前でも測れる。** 商品の領域は主体の矩形で取る
+    // （信頼度 High のときだけ。Low の矩形は商品でないことがある——キーボードでは
+    // 右端の 0.4%）。取れなければ画像全体で測る。背景の織り目や影も入るが、
+    // ぼけはセルの多数決で決めるので、商品のセルが多ければ揺れない。
+    // `cutout` は最終マスクの前景で測るので、同じ素材でも値は少し違いうる
+    let area = match subject.as_ref() {
+        Some(s) if s.confidence.is_high() => crate::quality::Area::Rect(s.bbox),
+        _ => crate::quality::Area::Image,
+    };
+    let quality = crate::quality::measure(&loaded.image, area);
+    warnings.extend(quality.warnings());
+
     Ok(InfoReport {
         schema_version: SCHEMA_VERSION,
         input: args.input.display().to_string(),
@@ -103,6 +115,7 @@ pub fn run(args: &InfoArgs) -> Result<InfoReport> {
         ),
         subject: subject.as_ref().map(|s| subject_report(s, subject_source)),
         segment: segment_report,
+        quality: quality.report(None),
         warnings,
     })
 }

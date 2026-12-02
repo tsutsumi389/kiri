@@ -16,7 +16,7 @@ use crate::cutout::diagnostics::{CONTOUR_ROUGH_WARN, HALO_WARN, RIM_CONTAMINATIO
 use crate::cutout::optimize::{FATAL_CODES, QUALITY_CODES};
 use crate::cutout::{MAX_FOREGROUND_RATIO, MIN_FOREGROUND_RATIO};
 use crate::error::ErrorCode;
-use crate::report::{ComplianceCheck, ComplianceReport, MaskReport};
+use crate::report::{ComplianceCheck, ComplianceReport, MaskReport, QualityReport};
 use crate::warning::{Warning, WarningCode};
 
 /// 見た上で通った。
@@ -45,6 +45,16 @@ pub enum Metric {
     ContourRoughness,
     RimContamination,
     TouchesEdge,
+    /// ここから下は `quality.*`（素材の出来、Phase 38）。**`default` には入らない**
+    /// ——`default_codes` の doc を参照
+    EdgeSpread,
+    EdgeSpreadPx,
+    BlurredShare,
+    EffectiveLongSide,
+    EffectiveRatio,
+    JpegBlocking,
+    JpegBlockingStep,
+    OutputScale,
 }
 
 impl Metric {
@@ -52,7 +62,7 @@ impl Metric {
     ///
     /// 指定の順や `HashMap` の順に依存させない。同じ入力を 2 回走らせて
     /// `checks[]` の並びが変わると、差分で結果を見張れなくなる。
-    pub const ALL: [Metric; 7] = [
+    pub const ALL: [Metric; 15] = [
         Metric::ForegroundRatio,
         Metric::Separability,
         Metric::HaloRatio,
@@ -60,6 +70,14 @@ impl Metric {
         Metric::ContourRoughness,
         Metric::RimContamination,
         Metric::TouchesEdge,
+        Metric::EdgeSpread,
+        Metric::EdgeSpreadPx,
+        Metric::BlurredShare,
+        Metric::EffectiveLongSide,
+        Metric::EffectiveRatio,
+        Metric::JpegBlocking,
+        Metric::JpegBlockingStep,
+        Metric::OutputScale,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -71,7 +89,30 @@ impl Metric {
             Metric::ContourRoughness => "contour_roughness",
             Metric::RimContamination => "rim_contamination",
             Metric::TouchesEdge => "touches_edge",
+            Metric::EdgeSpread => "edge_spread",
+            Metric::EdgeSpreadPx => "edge_spread_px",
+            Metric::BlurredShare => "blurred_share",
+            Metric::EffectiveLongSide => "effective_long_side",
+            Metric::EffectiveRatio => "effective_ratio",
+            Metric::JpegBlocking => "jpeg_blocking",
+            Metric::JpegBlockingStep => "jpeg_blocking_step",
+            Metric::OutputScale => "output_scale",
         }
+    }
+
+    /// 値が `quality.*` にある指標か（`mask.*` でなく）。
+    pub const fn is_quality(self) -> bool {
+        matches!(
+            self,
+            Metric::EdgeSpread
+                | Metric::EdgeSpreadPx
+                | Metric::BlurredShare
+                | Metric::EffectiveLongSide
+                | Metric::EffectiveRatio
+                | Metric::JpegBlocking
+                | Metric::JpegBlockingStep
+                | Metric::OutputScale
+        )
     }
 
     pub fn named(name: &str) -> Option<Metric> {
@@ -122,11 +163,21 @@ impl Metric {
     /// ここに書いた話がそっくりそのまま当てはまる門が残る。
     const fn range(self) -> (f64, Option<f64>) {
         match self {
-            Metric::ForegroundRatio | Metric::HaloRatio | Metric::RimContamination => {
-                (0.0, Some(1.0))
-            }
+            Metric::ForegroundRatio
+            | Metric::HaloRatio
+            | Metric::RimContamination
+            | Metric::BlurredShare
+            | Metric::EffectiveRatio => (0.0, Some(1.0)),
             // ΔE も px も上限を持たない
-            Metric::Separability | Metric::EdgeWidth | Metric::ContourRoughness => (0.0, None),
+            Metric::Separability
+            | Metric::EdgeWidth
+            | Metric::ContourRoughness
+            | Metric::EdgeSpread
+            | Metric::EdgeSpreadPx
+            | Metric::EffectiveLongSide
+            | Metric::JpegBlocking
+            | Metric::JpegBlockingStep
+            | Metric::OutputScale => (0.0, None),
             // 真偽の指標はしきい値を取らない（`parse_rule` が先に分岐するので
             // ここへは来ない）。値を選べないことを 0 以上として表しておく
             Metric::TouchesEdge => (0.0, None),
@@ -158,6 +209,25 @@ impl Metric {
                 WarningCode::SubjectTouchesEdge,
                 WarningCode::BboxRecommended,
             ],
+            // **素材の出来は既定では見ない。** 理由は 2 つある。
+            //
+            // 1. `default` は「この切り抜きは納品してよいか」を `--optimize` と
+            //    同じ集合で問う。素材の出来は切り方では動かず、探索の門に入れると
+            //    `--auto` がぼけた素材で無駄に探索を回す。同じ問いに 2 つの答えを
+            //    持たせない（このモジュールの冒頭）
+            // 2. 測れなかった指標は不合格である。模様の無い商品や平らな所の無い
+            //    画像では `quality.*` が null になり、`default` に入れると
+            //    今まで合格していた実行が落ち始める
+            //
+            // 見たいときは `blurred_share>0.3` のように明示する
+            Metric::EdgeSpread
+            | Metric::EdgeSpreadPx
+            | Metric::BlurredShare
+            | Metric::EffectiveLongSide
+            | Metric::EffectiveRatio
+            | Metric::JpegBlocking
+            | Metric::JpegBlockingStep
+            | Metric::OutputScale => &[],
         }
     }
 
@@ -174,6 +244,16 @@ impl Metric {
             (Metric::HaloRatio, true) => Some(WarningCode::HaloRemains),
             (Metric::ContourRoughness, true) => Some(WarningCode::ContourRough),
             (Metric::RimContamination, true) => Some(WarningCode::RimContaminated),
+            (Metric::EdgeSpread | Metric::EdgeSpreadPx | Metric::BlurredShare, true) => {
+                Some(WarningCode::SourceBlurry)
+            }
+            (Metric::EffectiveLongSide | Metric::EffectiveRatio, false) => {
+                Some(WarningCode::SourceLowEffectiveResolution)
+            }
+            (Metric::JpegBlocking | Metric::JpegBlockingStep, true) => {
+                Some(WarningCode::SourceJpegBlocking)
+            }
+            (Metric::OutputScale, true) => Some(WarningCode::OutputUpscaled),
             _ => None,
         }
     }
@@ -191,7 +271,8 @@ impl Metric {
     /// ここが返す同じ数を使う。
     ///
     /// 真偽の指標では `None` を返すが、`is_flag` で先に分岐しているので読まれない。
-    fn number(self, mask: &MaskReport) -> Option<f64> {
+    fn number(self, mask: &MaskReport, quality: Option<&QualityReport>) -> Option<f64> {
+        let q = |f: fn(&QualityReport) -> Option<f64>| quality.and_then(f);
         match self {
             Metric::ForegroundRatio => Some(mask.foreground_ratio),
             Metric::Separability => mask.separability,
@@ -200,6 +281,14 @@ impl Metric {
             Metric::ContourRoughness => mask.contour_roughness,
             Metric::RimContamination => mask.rim_contamination,
             Metric::TouchesEdge => None,
+            Metric::EdgeSpread => q(|r| r.edge_spread),
+            Metric::EdgeSpreadPx => q(|r| r.edge_spread_px),
+            Metric::BlurredShare => q(|r| r.blurred_share),
+            Metric::EffectiveLongSide => q(|r| r.effective_long_side.map(f64::from)),
+            Metric::EffectiveRatio => q(|r| r.effective_ratio),
+            Metric::JpegBlocking => q(|r| r.jpeg_blocking),
+            Metric::JpegBlockingStep => q(|r| r.jpeg_blocking_step),
+            Metric::OutputScale => q(|r| r.output_scale),
         }
     }
 
@@ -375,6 +464,17 @@ impl FailOn {
     /// 出た警告から取る。`default` を「しきい値をここで測り直す」形にすると、
     /// 警告が出たか出ないかと合否が食い違いうる。
     pub fn evaluate(&self, mask: &MaskReport, warnings: &[Warning]) -> ComplianceReport {
+        self.evaluate_with(mask, None, warnings)
+    }
+
+    /// `quality.*` の指標も読む版。`quality` が None なら、その指標は測れなかった
+    /// （`unmeasurable`）と名乗る。
+    pub fn evaluate_with(
+        &self,
+        mask: &MaskReport,
+        quality: Option<&QualityReport>,
+        warnings: &[Warning],
+    ) -> ComplianceReport {
         let fired: Vec<WarningCode> = warnings.iter().map(|w| w.code).collect();
         let mut checks = Vec::new();
         for metric in Metric::ALL {
@@ -382,10 +482,10 @@ impl FailOn {
                 // **明示が `default` に勝つ。** 利用者が書いた値のほうが強い
                 // という `--optimize` の `OptimizeFixed` と同じ規約で、同じ指標を
                 // 2 通りに測って 2 つの答えを持たせない
-                Some(rule) => checks.push(explicit_check(*rule, mask)),
+                Some(rule) => checks.push(explicit_check(*rule, mask, quality)),
                 None if self.default => {
                     for &code in metric.default_codes() {
-                        checks.push(default_check(metric, code, mask, &fired));
+                        checks.push(default_check(metric, code, mask, quality, &fired));
                     }
                 }
                 None => {}
@@ -555,14 +655,18 @@ pub fn operators() -> Vec<&'static str> {
     out
 }
 
-fn explicit_check(rule: Rule, mask: &MaskReport) -> ComplianceCheck {
+fn explicit_check(
+    rule: Rule,
+    mask: &MaskReport,
+    quality: Option<&QualityReport>,
+) -> ComplianceCheck {
     match rule {
         Rule::Number {
             metric,
             operator,
             threshold,
         } => {
-            let actual = metric.number(mask);
+            let actual = metric.number(mask, quality);
             let status = match actual {
                 // 測れなかった。**`operator` と `threshold` は残す**——
                 // 利用者が何を頼んだかは、測れたかどうかに関わらず事実である
@@ -607,10 +711,11 @@ fn default_check(
     metric: Metric,
     code: WarningCode,
     mask: &MaskReport,
+    quality: Option<&QualityReport>,
     fired: &[WarningCode],
 ) -> ComplianceCheck {
     let (operator, threshold) = fixed_threshold(code);
-    let number_value = metric.number(mask);
+    let number_value = metric.number(mask, quality);
     let status = if !metric.is_flag() && number_value.is_none() {
         UNMEASURABLE
     } else if fired.contains(&code) {
@@ -702,6 +807,14 @@ mod tests {
                 "contour_roughness",
                 "rim_contamination",
                 "touches_edge",
+                "edge_spread",
+                "edge_spread_px",
+                "blurred_share",
+                "effective_long_side",
+                "effective_ratio",
+                "jpeg_blocking",
+                "jpeg_blocking_step",
+                "output_scale",
             ]
         );
     }

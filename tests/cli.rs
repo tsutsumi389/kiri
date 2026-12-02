@@ -10891,6 +10891,8 @@ fn every_published_unit_is_in_the_known_vocabulary() {
         "factor",
         // sRGB の符号値の上の輝度の差（`quality.jpeg_blocking_step`）
         "luma",
+        // 低域に対するデシベル（`quality.high_band_db`）
+        "db",
         "bool",
         "enum",
         "path",
@@ -13723,7 +13725,12 @@ fn an_unmeasurable_metric_is_rejected_under_its_own_name() {
     }
 
     for metric in nullable {
-        let spec = format!("{metric}>0.5");
+        // dB は 0 以下の値域なので、値域の中のしきい値で書く
+        let spec = if metric == "high_band_db" {
+            format!("{metric}>-50")
+        } else {
+            format!("{metric}>0.5")
+        };
         let (code, v) = cutout_gated(&input, &output, &["--fail-on", &spec]);
         assert_eq!(code, 5, "{spec} が通ってしまった: {v}");
         let check = check_of(&v, metric);

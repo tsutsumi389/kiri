@@ -275,8 +275,10 @@ fn an_upscaled_source_warns_and_its_stretched_output_too() {
     assert!((600..1500).contains(&effective), "{w}");
     assert_eq!(w["data"]["long_side"], 2000);
 
-    // 商品の長辺は 1000px。画素で 0.95 倍に縮めて置いても、中身は 1.5 倍を超える
-    let (_, v) = cutout(&up, &["--canvas", "1000x1000", "--fill-ratio", "0.95"]);
+    // 商品の長辺は 1000px。3 倍に拡大した素材を画素で 0.95 倍に縮めて置いても、
+    // 中身は 1.5 倍を超える（2 倍の拡大は比 0.6 前後で、0.95 倍では境目に乗る）
+    let up3 = write_png(dir.path(), "up3x.png", &upscaled(&native, 3));
+    let (_, v) = cutout(&up3, &["--canvas", "1000x1000", "--fill-ratio", "0.95"]);
     assert!(
         v["canvas"]["scale"].as_f64().unwrap() <= 1.0,
         "{}",
@@ -490,4 +492,244 @@ fn the_quality_is_deterministic() {
     let b = info(&input);
     assert_eq!(a["quality"], b["quality"]);
     assert_eq!(a["warnings"], b["warnings"]);
+}
+
+// ---------------------------------------------------------------------------
+// 写真らしい素材（レビュー H1 / H2 / H3 / M1 / M5）
+//
+// `scene()` は画素の単位で鋭いので、スマートフォンの写真に固有の偽陽性
+// （画素の単位で柔らかい・中身が画素数ほど細かくない）が構造的に見えない。
+// ここでは写真の作られ方を真似た素材を決定的に作る: 細かな模様と色むらのある
+// 商品を、光学系のぼけ（σ 0.9px）とセンサーの雑音を通して JPEG 品質 95 で保存する。
+// 実写をリポジトリに入れずに、実写の原寸と同じ領域（比 0.5〜0.7、幅 2.5〜3px）に
+// 置くのが狙いで、`a_phone_like_photo_sits_where_real_photos_do` がそれを確かめる。
+// ---------------------------------------------------------------------------
+
+/// 写真らしい素材。商品は中央、背景は明るい単色に近い面。
+fn phone_like(w: u32, h: u32) -> RgbaImage {
+    let base = RgbaImage::from_fn(w, h, |x, y| {
+        let inside = x >= w / 6 && x < w * 5 / 6 && y >= h / 6 && y < h * 5 / 6;
+        if !inside {
+            let v = 236 + (hash(x / 40, y / 40, 7) % 6) as u8;
+            return Rgba([v, v, v - 2, 255]);
+        }
+        // 大小の升と細い線（文字やキーの縁の代わり）
+        let big = [50u32, 90, 130, 170][(hash(x / 37, y / 29, 1) % 4) as usize];
+        let small = (hash(x / 7, y / 9, 3) % 3) * 12;
+        let line = if (x % 53) < 2 || (y % 47) < 2 { 40 } else { 0 };
+        let v = (big + small).saturating_sub(line).min(220) as u8;
+        Rgba([v, v.saturating_sub(6), v.saturating_sub(12), 255])
+    });
+    // 光学系のぼけ
+    let soft = imageops::blur(&base, 0.9);
+    // センサーの雑音（±4、決定的）
+    let noisy = RgbaImage::from_fn(w, h, |x, y| {
+        let p = soft.get_pixel(x, y);
+        let n = (hash(x, y, 11) % 9) as i32 - 4;
+        let c = |v: u8| (i32::from(v) + n).clamp(0, 255) as u8;
+        Rgba([c(p[0]), c(p[1]), c(p[2]), 255])
+    });
+    // JPEG 品質 95 で保存して読み直す（カメラの出力と同じく格子を持つ）
+    let rgb = image::DynamicImage::ImageRgba8(noisy).to_rgb8();
+    let mut bytes = Vec::new();
+    let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 95);
+    rgb.write_with_encoder(enc).unwrap();
+    image::load_from_memory(&bytes).unwrap().to_rgba8()
+}
+
+fn crop(img: &RgbaImage, n: u32) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    imageops::crop_imm(img, (w - n) / 2, (h - n) / 2, n, n).to_image()
+}
+
+/// 素材が実写の原寸と同じ領域にあること（でなければ以下の検査は何も守らない）。
+#[test]
+fn a_phone_like_photo_sits_where_real_photos_do() {
+    let dir = TempDir::new().unwrap();
+    let input = write_png(
+        dir.path(),
+        "phone.png",
+        &crop(&phone_like(1400, 1400), 1200),
+    );
+    let v = info(&input);
+    let q = &v["quality"];
+    let ratio = q["effective_ratio"].as_f64().unwrap();
+    let px = q["edge_spread_px"].as_f64().unwrap();
+    // 比だけで決めていた版はここで拡大と呼んだ（0.75 未満）。幅も 2.5px を超える
+    assert!(ratio < 0.75, "比が実写の領域に無い: {q}");
+    assert!(px > 2.0, "幅が実写の領域に無い: {q}");
+    assert!(q["high_band_db"].as_f64().unwrap() > -40.0, "{q}");
+}
+
+/// **写真を拡大縮小せずに切り出しただけの素材に、何も言わない**（H1）。
+#[test]
+fn a_cropped_photo_is_neither_blurry_nor_upscaled() {
+    let dir = TempDir::new().unwrap();
+    let full = phone_like(1600, 1600);
+    for n in [1500u32, 1100, 800, 600] {
+        let input = write_png(dir.path(), &format!("crop{n}.png"), &crop(&full, n));
+        let v = info(&input);
+        assert!(new_codes(&v).is_empty(), "info {n}: {}", v["warnings"]);
+        let (_, v) = cutout(&input, &[]);
+        assert!(new_codes(&v).is_empty(), "cutout {n}: {}", v["warnings"]);
+    }
+}
+
+/// 同じ写真を縮めて戻した（拡大した）版は名指す。ぼかした版も名指す。
+#[test]
+fn a_cropped_photo_that_was_upscaled_or_blurred_is_named() {
+    let dir = TempDir::new().unwrap();
+    let c = crop(&phone_like(1400, 1400), 1200);
+    let small = imageops::resize(&c, 600, 600, FilterType::Lanczos3);
+    let up = imageops::resize(&small, 1200, 1200, FilterType::Lanczos3);
+    let input = write_png(dir.path(), "up.png", &up);
+    let v = info(&input);
+    assert!(
+        new_codes(&v).contains(&"SOURCE_LOW_EFFECTIVE_RESOLUTION".to_string()),
+        "{} {}",
+        v["warnings"],
+        v["quality"]
+    );
+    let input = write_png(dir.path(), "soft.png", &blurred(&c, 2.0));
+    let (_, v) = cutout(&input, &[]);
+    assert!(
+        new_codes(&v).contains(&"SOURCE_BLURRY".to_string()),
+        "{} {}",
+        v["warnings"],
+        v["quality"]
+    );
+}
+
+/// **加工していない写真を、画素で 0.8〜1.2 倍に置いても `OUTPUT_UPSCALED` は出ない**（H2）。
+/// 中身が画素数ほど細かくないのは写真の性質で、それより細かい素材は無い。
+#[test]
+fn placing_an_unedited_photo_at_any_pixel_scale_is_not_called_upscaled() {
+    let dir = TempDir::new().unwrap();
+    let input = write_png(dir.path(), "phone.png", &phone_like(1200, 1200));
+    // 商品は 800px 四方
+    for (canvas, scale) in [("800x800", 0.8f64), ("1000x1000", 1.0), ("1200x1200", 1.2)] {
+        let fill = format!("{}", 0.8);
+        let (_, v) = cutout(&input, &["--canvas", canvas, "--fill-ratio", &fill]);
+        let got = v["canvas"]["scale"].as_f64().unwrap();
+        assert!((got - scale).abs() < 0.05, "{canvas}: {}", v["canvas"]);
+        assert!(
+            !codes(&v).contains(&"OUTPUT_UPSCALED".to_string()),
+            "{canvas}: {} {}",
+            v["warnings"],
+            v["quality"]
+        );
+        assert!(v["quality"]["output_scale"].as_f64().is_some());
+    }
+}
+
+/// **商品は鮮明で背景だけがぼけた写真を、`cutout` はぼけと呼ばない**（M1）。
+/// 輪郭の外側は背景なので、前景の内側のエッジだけで決める。
+#[test]
+fn a_photo_with_only_the_background_blurred_is_not_called_blurry() {
+    let dir = TempDir::new().unwrap();
+    let sharp = phone_like(1200, 1200);
+    let soft = imageops::blur(&sharp, 6.0);
+    let img = RgbaImage::from_fn(1200, 1200, |x, y| {
+        let inside = (200..1000).contains(&x) && (200..1000).contains(&y);
+        if inside {
+            *sharp.get_pixel(x, y)
+        } else {
+            *soft.get_pixel(x, y)
+        }
+    });
+    let input = write_png(dir.path(), "bg.png", &img);
+    let (_, v) = cutout(&input, &[]);
+    assert!(
+        new_codes(&v).is_empty(),
+        "{} {}",
+        v["warnings"],
+        v["quality"]
+    );
+}
+
+/// 透過 PNG の完成品を lint する（H3）。透明な下の色は測らない——鮮明なら何も言わず、
+/// 拡大済み・ぼけた中身は名指す。
+#[test]
+fn lint_measures_only_the_opaque_part_of_a_transparent_png() {
+    let dir = TempDir::new().unwrap();
+    let c = crop(&phone_like(1400, 1400), 1200);
+    let small = imageops::resize(&c, 600, 600, FilterType::Lanczos3);
+    let up = imageops::resize(&small, 1200, 1200, FilterType::Lanczos3);
+    let cases = [
+        ("sharp", c.clone(), None),
+        ("up", up, Some("SOURCE_LOW_EFFECTIVE_RESOLUTION")),
+        ("soft", blurred(&c, 2.0), Some("SOURCE_BLURRY")),
+    ];
+    for (name, img, want) in cases {
+        let input = write_png(dir.path(), &format!("{name}.png"), &img);
+        // 切り抜いて透過 PNG を書く（キャンバス無し、原寸のまま）
+        let out = dir.path().join(format!("{name}.cut.png"));
+        let run = kiri()
+            .args([
+                "cutout",
+                input.to_str().unwrap(),
+                "-o",
+                out.to_str().unwrap(),
+                "--force",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(run.status.success());
+        // 透明な下に、鋭い模様を書き込んでおく（測ってしまえば鮮明と言う）
+        let mut png = image::open(&out).unwrap().to_rgba8();
+        for (x, y, p) in png.enumerate_pixels_mut() {
+            if p[3] == 0 {
+                let v = if (x + y) % 2 == 0 { 0 } else { 255 };
+                *p = Rgba([v, v, v, 0]);
+            }
+        }
+        png.save(&out).unwrap();
+        let lint = kiri()
+            .args([
+                "lint",
+                out.to_str().unwrap(),
+                "--profile",
+                "shopify",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        let v = json_stdout(&lint);
+        match want {
+            None => assert!(new_codes(&v).is_empty(), "{name}: {}", v["warnings"]),
+            Some(code) => assert!(
+                new_codes(&v).contains(&code.to_string()),
+                "{name}: {}",
+                v["warnings"]
+            ),
+        }
+    }
+}
+
+/// スレッドの数を変えても quality は 1 ビットも変わらない。
+#[test]
+fn the_quality_does_not_depend_on_the_thread_count() {
+    let dir = TempDir::new().unwrap();
+    let input = write_png(
+        dir.path(),
+        "p.png",
+        &half_blurred(&phone_like(1200, 900), 3.0),
+    );
+    let run = |threads: &str| {
+        let out = kiri()
+            .env("RAYON_NUM_THREADS", threads)
+            .args(["cutout", input.to_str().unwrap(), "-o"])
+            .arg(dir.path().join("o.png"))
+            .args(["--dry-run", "--force", "--json"])
+            .output()
+            .unwrap();
+        json_stdout(&out)
+    };
+    let one = run("1");
+    for threads in ["3", "14"] {
+        let other = run(threads);
+        assert_eq!(one["quality"], other["quality"], "{threads}");
+        assert_eq!(one["warnings"], other["warnings"], "{threads}");
+    }
 }

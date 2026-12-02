@@ -473,30 +473,223 @@ fn effective_of(
 mod tests {
     use super::*;
     use image::Rgba;
+    use image::imageops::{self, FilterType};
 
-    /// 平らな背景に濃い矩形を置いた画像。矩形には縦の縞を入れて、内部にも
-    /// エッジを持たせる。`sigma` でぼかす。
-    fn scene(w: u32, h: u32, sigma: f32) -> RgbaImage {
-        let img = RgbaImage::from_fn(w, h, |x, y| {
-            let inside = x > w / 4 && x < w * 3 / 4 && y > h / 5 && y < h * 4 / 5;
-            let stripe = inside && (x / (w / 20).max(1)) % 2 == 0;
-            let v = match (inside, stripe) {
-                (false, _) => 245,
-                (true, false) => 60,
-                (true, true) => 150,
+    /// 決定的な擬似乱数（座標から作る。順に引かないので並びに依らない）。
+    fn hash(x: u32, y: u32, salt: u32) -> u32 {
+        let mut v = x.wrapping_mul(0x9E37_79B9) ^ y.wrapping_mul(0x85EB_CA6B) ^ salt;
+        v ^= v >> 15;
+        v = v.wrapping_mul(0x2C1B_3C6D);
+        v ^= v >> 12;
+        v
+    }
+
+    /// 平らな背景（245）の中央に、`cell` px 四方の濃淡の升を敷き詰めた商品を置く。
+    /// `noise` は商品の画素ごとの揺らぎの幅（高域を持たせる）。
+    fn scene(w: u32, h: u32, cell: u32, noise: u32) -> RgbaImage {
+        RgbaImage::from_fn(w, h, |x, y| {
+            let inside = x >= w / 4 && x < w * 3 / 4 && y >= h / 5 && y < h * 4 / 5;
+            if !inside {
+                return Rgba([245, 245, 245, 255]);
+            }
+            let level = [40u32, 90, 140, 190][(hash(x / cell, y / cell, 1) % 4) as usize];
+            let jitter = if noise > 0 {
+                hash(x, y, 2) % (2 * noise + 1)
+            } else {
+                0
             };
+            let v = (level + jitter).saturating_sub(noise).min(255) as u8;
             Rgba([v, v, v, 255])
+        })
+    }
+
+    fn blurred(img: &RgbaImage, sigma_at_1000: f32) -> RgbaImage {
+        let long = img.width().max(img.height()) as f32;
+        imageops::blur(img, sigma_at_1000 * long / 1000.0)
+    }
+
+    #[test]
+    fn a_sharp_scene_is_not_blurry() {
+        let q = measure(&scene(800, 600, 12, 0), Area::Image);
+        assert!(q.edge_count > 1000, "{q:?}");
+        assert!(q.edge_spread.unwrap() < 1.5, "{:?}", q.edge_spread);
+        assert!(q.blurred_share.unwrap() < 0.1, "{:?}", q.blurred_share);
+        assert!(!q.is_blurry());
+    }
+
+    /// σ 2px（長辺 1000px 換算）のぼかしは、全体がぼけていると言う。
+    #[test]
+    fn a_blurred_scene_is_blurry() {
+        let q = measure(&blurred(&scene(800, 600, 12, 0), 2.0), Area::Image);
+        assert!(q.edge_spread.unwrap() > BLUR_WIDTH_AT_1000, "{q:?}");
+        assert!(q.blurred_share.unwrap() > 0.9, "{:?}", q.blurred_share);
+        assert!(q.is_blurry());
+        // ボケは実効解像度の警告にしない（同じ原因を 2 つの code で言わない）
+        assert!(!q.is_low_resolution());
+        let codes: Vec<_> = q.warnings().iter().map(|w| w.code).collect();
+        assert_eq!(codes, [crate::warning::WarningCode::SourceBlurry]);
+    }
+
+    /// **縮めただけの鮮明な素材をぼけと呼ばない。** 縮小で勾配は相対的に
+    /// 強まるが、幅は測った面の画素の格子より細くならない（`BLUR_WIDTH_MIN_PX`）。
+    #[test]
+    fn a_downscaled_sharp_scene_is_not_blurry() {
+        let big = scene(3200, 2400, 48, 0);
+        for long in [1000u32, 700, 500] {
+            let small = imageops::resize(&big, long, long * 3 / 4, FilterType::Lanczos3);
+            let q = measure(&small, Area::Image);
+            assert!(!q.is_blurry(), "{long}: {q:?}");
+            assert!(!q.is_low_resolution(), "{long}: {q:?}");
+        }
+    }
+
+    /// 左半分だけぼかすと、区間は左半分を指す。悪い順に並ぶ。
+    #[test]
+    fn a_half_blurred_scene_names_the_blurred_half() {
+        let sharp = scene(800, 600, 12, 0);
+        let soft = blurred(&sharp, 4.0);
+        let mut img = sharp.clone();
+        for y in 0..600 {
+            for x in 0..400 {
+                img.put_pixel(x, y, *soft.get_pixel(x, y));
+            }
+        }
+        let q = measure(&img, Area::Image);
+        assert!(q.is_blurry(), "{q:?}");
+        let regions = q.blur_regions();
+        assert!(!regions.is_empty());
+        for r in &regions {
+            // 区間の右端は真ん中を大きく越えない（セル 1 つぶんまで）
+            assert!(r.region.bbox.2 < 400 + 64, "{regions:?}");
+            assert!(r.edge_spread > BLUR_WIDTH_AT_1000, "{regions:?}");
+        }
+        assert!(
+            regions
+                .windows(2)
+                .all(|p| p[0].region.score >= p[1].region.score),
+            "{regions:?}"
+        );
+    }
+
+    /// 縮小してから拡大した素材は、画素数があっても実効解像度が低い。
+    #[test]
+    fn an_upscaled_scene_has_a_low_effective_resolution() {
+        let native = scene(2000, 1500, 3, 30);
+        let q = measure(&native, Area::Image);
+        assert!(q.effective_ratio.unwrap() > 0.9, "{q:?}");
+        assert!(!q.is_low_resolution());
+
+        let small = imageops::resize(&native, 1000, 750, FilterType::Lanczos3);
+        let up = imageops::resize(&small, 2000, 1500, FilterType::Lanczos3);
+        let q = measure(&up, Area::Image);
+        let ratio = q.effective_ratio.unwrap();
+        assert!(ratio < EFFECTIVE_RATIO_WARN, "{q:?}");
+        assert!(ratio > 0.4, "2 倍の拡大なら 0.5 前後: {q:?}");
+        assert!(!q.is_blurry(), "{q:?}");
+        assert!(q.is_low_resolution(), "{q:?}");
+
+        // 中身の倍率は画素の倍率を実効の比で割り戻したもの
+        assert!((q.output_scale(0.5) - 0.5 / ratio).abs() < 1e-12);
+    }
+
+    /// 3 倍に拡大した素材を画素で 0.9 倍に縮めて置いても、中身は 1.5 倍を超えて
+    /// 引き伸ばされる。画素の倍率が 1 を超えるときは `CANVAS_UPSCALED` の仕事。
+    #[test]
+    fn placing_an_upscaled_scene_stretches_its_content() {
+        let native = scene(2000, 1500, 3, 30);
+        let small = imageops::resize(&native, 667, 500, FilterType::Lanczos3);
+        let up = imageops::resize(&small, 2000, 1500, FilterType::Lanczos3);
+        let q = measure(&up, Area::Image);
+        assert!(!q.is_blurry(), "{q:?}");
+        assert!(q.output_scale(0.9) > OUTPUT_SCALE_WARN, "{q:?}");
+        let w = q.output_warning(0.9).expect("OUTPUT_UPSCALED");
+        assert_eq!(w.code, crate::warning::WarningCode::OutputUpscaled);
+        assert!(q.output_warning(1.2).is_none());
+        // 鮮明な素材は同じ倍率で置いても言わない
+        let sharp = measure(&native, Area::Image);
+        assert!(sharp.output_warning(0.9).is_none(), "{sharp:?}");
+    }
+
+    /// 強く圧縮した JPEG は格子の段差を持ち、同じ画素の可逆版は持たない。
+    #[test]
+    fn a_heavily_compressed_jpeg_shows_blocks() {
+        // なだらかな勾配の上に商品。勾配は平らな所を作り、そこに格子が出る。
+        // 勾配の 1 段は 8 の倍数に揃わない間隔（4.9px と 9.6px）で来る。格子 1 つで
+        // 輝度 2 ほど動くので、潰れた格子の境には輝度 2 前後の段差が出る
+        let img = RgbaImage::from_fn(640, 480, |x, y| {
+            let base = 60 + x * 130 / 640 + y * 50 / 480;
+            let inside = (160..480).contains(&x) && (120..360).contains(&y);
+            let v = if inside { base / 2 } else { base } as u8;
+            Rgba([v, v, v / 2 + 60, 255])
         });
-        if sigma > 0.0 {
-            image::imageops::blur(&img, sigma)
-        } else {
-            img
+        let clean = measure(&img, Area::Image);
+        assert!(!clean.is_blocky(), "{clean:?}");
+
+        let rgb = image::DynamicImage::ImageRgba8(img).to_rgb8();
+        let mut buf = Vec::new();
+        let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 20);
+        rgb.write_with_encoder(enc).unwrap();
+        let decoded = image::load_from_memory(&buf).unwrap().to_rgba8();
+        let q = measure(&decoded, Area::Image);
+        assert!(q.jpeg_blocking.unwrap() > JPEG_BLOCKING_WARN, "{q:?}");
+        assert!(q.jpeg_blocking_step.unwrap() >= JPEG_STEP_MIN, "{q:?}");
+        assert!(q.is_blocky());
+    }
+
+    /// エッジの無い素材は「測れない」で、合格（0）とは言わない。警告も出さない。
+    #[test]
+    fn a_featureless_image_is_not_measured_and_not_warned() {
+        let flat = RgbaImage::from_pixel(300, 200, Rgba([250, 250, 249, 255]));
+        let q = measure(&flat, Area::Image);
+        assert_eq!(q.edge_count, 0);
+        assert_eq!(q.edge_spread, None);
+        assert_eq!(q.blurred_share, None);
+        assert_eq!(q.effective_long_side, None);
+        assert_eq!(q.jpeg_blocking, None);
+        assert!(q.warnings().is_empty());
+        let r = q.report(None);
+        assert_eq!(r.measured_on, "image");
+        assert_eq!(r.output_scale, None);
+    }
+
+    /// 矩形の外のエッジは数えない。
+    #[test]
+    fn a_rect_limits_the_edges_to_the_subject() {
+        let img = scene(800, 600, 12, 0);
+        let whole = measure(&img, Area::Image);
+        let part = measure(&img, Area::Rect([0, 0, 399, 599]));
+        assert_eq!(part.source, Source::Subject);
+        assert!(part.edge_count > 0);
+        assert!(part.edge_count < whole.edge_count);
+    }
+
+    /// マスクの前景（と、輪郭のエッジが入るぶんの縁）だけを数える。
+    #[test]
+    fn a_mask_limits_the_edges_to_the_foreground() {
+        let img = scene(800, 600, 12, 0);
+        let values: Vec<bool> = (0..600u32)
+            .flat_map(|y| (0..800u32).map(move |x| x < 400 && y < 600))
+            .collect();
+        let mask = Mask::from_bools(800, 600, &values);
+        let q = measure(&img, Area::Mask(&mask));
+        assert_eq!(q.source, Source::Mask);
+        let whole = measure(&img, Area::Image);
+        assert!(q.edge_count > 0 && q.edge_count < whole.edge_count);
+    }
+
+    #[test]
+    fn the_measurement_is_deterministic() {
+        let img = blurred(&scene(900, 700, 10, 20), 1.0);
+        let a = measure(&img, Area::Image);
+        for _ in 0..3 {
+            assert_eq!(measure(&img, Area::Image), a);
         }
     }
 
     #[test]
-    fn a_small_synthetic_scene_is_measured() {
-        let q = measure(&scene(200, 200, 0.0), Area::Image);
-        assert!(q.edge_count > 0, "{q:?}");
+    fn an_empty_image_is_not_measured() {
+        let q = measure(&RgbaImage::new(0, 0), Area::Image);
+        assert_eq!(q.edge_count, 0);
+        assert!(q.warnings().is_empty());
     }
 }

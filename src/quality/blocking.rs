@@ -22,6 +22,9 @@ pub const BLOCK: usize = 8;
 pub const FLAT: u32 = 2;
 /// 1 つの段差として数える上限（輝度）。本物のエッジに比を支配させない。
 pub const DIFF_CAP: u32 = 12;
+/// 比の分母（格子の中の段差の平均）の下限（輝度）。実写では 0.3 を割らない
+/// （ぼかした素材で 0.29〜0.32）ので、効くのは格子の中が潰れた素材だけである。
+pub const OFF_FLOOR: f64 = 0.05;
 
 /// 1 つの向きの、余りごとの段差の和と数。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -92,11 +95,15 @@ impl Residues {
         Some((on as f64 / on_n as f64, off as f64 / off_n as f64))
     }
 
-    /// 境の段差の平均 / 境以外の段差の平均。境以外の平均が 0（完全に平らな
-    /// 画像）なら None。
+    /// 境の段差の平均 / 境以外の段差の平均。どちらも 0（完全に平らな画像）なら None。
+    ///
+    /// **分母には下限 `OFF_FLOOR` を置く。** 強く圧縮した滑らかな面では、格子の
+    /// 中が 1 色に潰れて段差が 0 になる。そこで比を「測れない」にすると、
+    /// いちばん潰れた素材ほど警告が出なくなる。
     pub fn ratio(&self) -> Option<f64> {
         self.means()
-            .and_then(|(on, off)| (off > 0.0).then(|| on / off))
+            .filter(|&(on, off)| on > 0.0 || off > 0.0)
+            .map(|(on, off)| on / off.max(OFF_FLOOR))
     }
 
     /// 境の段差の平均 − 境以外の段差の平均（輝度）。

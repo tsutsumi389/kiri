@@ -2302,7 +2302,7 @@ fn fields() -> Vec<FieldEntry> {
             summary: "評価した条件の内訳。{name, status, operator, threshold, actual, code}",
             notes: Some(
                 "**見たものを全部載せる**（pass も）。落ちたものだけだと「見た上で通った」と\
-                 「そもそも見ていない」が区別できない。name は mask.* のキーそのままで、\
+                 「そもそも見ていない」が区別できない。name は mask.* か quality.* のキーそのままで、\
                  actual はその値と同じ数である。operator の綴りは fields[].warns[].operator と\
                  同じ（lt / lte / gt / gte）。真偽の指標は裸のトークンで書くので（touches_edge）、\
                  operator も threshold も null になる。固定のしきい値を持たない条件\

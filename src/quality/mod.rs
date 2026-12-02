@@ -228,6 +228,9 @@ pub struct Quality {
     pub spectrum_db: Option<Vec<f64>>,
     /// 区間を出すための局所の集計
     pub local: BlurLocal,
+    /// `settle` が先に求めておいた、ぼけた区間。`Some` のときは `local.samples` と
+    /// `local.cells` を手放してあり、`blur_regions` はこれを返す
+    settled_regions: Option<Vec<BlurRegion>>,
 }
 
 /// ぼけの局所の集計。警告が出たときだけ区間に束ねる。
@@ -297,7 +300,27 @@ impl Quality {
     }
 
     /// ぼけている区間。悪い順に最大 5 個。
+    /// 区間に要る局所の集計（エッジ 1 本ごとの座標と幅）を、先に区間へ束ねて手放す。
+    ///
+    /// **`cutout` が測った結果は、書き出しまで（配置・影・エンコードの山の間ずっと）
+    /// 生きている。** 局所の集計は領域内のエッジ 1 本ごとに 12 バイトで、24.5MP の
+    /// 実写では 1MB を超え、ピーク RSS にそのまま乗る。区間は
+    /// 少数の矩形なので、先に求めて持てば集計は要らない（`blur_regions` が返す値は
+    /// 変わらない）。
+    pub fn settle(&mut self) {
+        if self.settled_regions.is_some() {
+            return;
+        }
+        let regions = self.blur_regions();
+        self.local.samples = Vec::new();
+        self.local.cells = Vec::new();
+        self.settled_regions = Some(regions);
+    }
+
     pub fn blur_regions(&self) -> Vec<BlurRegion> {
+        if let Some(regions) = &self.settled_regions {
+            return regions.clone();
+        }
         let local = &self.local;
         let found = regions::regions(
             &local.grid,
@@ -343,12 +366,14 @@ fn median(values: &mut [f64]) -> Option<f64> {
 
 /// 原寸を舐めて集めたもの。**商品の領域を知らずに取れる部分**である。
 ///
-/// `cutout` は商品の領域（最終マスク）が切り抜きの後でしか決まらないが、
-/// 原寸を舐める重い部分はそれを待たなくてよい。切り抜きの前、まだ大きな確保が
-/// 積み上がっていないうちに `survey` を済ませ、マスクが出たら `measure_with` で
-/// 仕上げる。**ピーク RSS を増やさないための分け方である**——切り抜きの後で
-/// 測ると、縮めた輝度面（24.5MP で 11MB）が診断の山（元画像・切り抜いた画像・
-/// マスクが全部生きている）にそのまま重なり、ピークが 8MB 上がった。
+/// 走査（`survey`）と、商品の領域への絞り込み（`measure_with`）を分けてあるのは、
+/// 領域が走査の後にしか決まらない呼び出し（`info` の主体の矩形、`cutout` の
+/// 最終マスク）と、走査に領域の矩形を渡せる呼び出しで同じ道を通すためである。
+///
+/// **`cutout` は走査を切り抜きの前に済ませて結果を抱えることはしない。** 試した:
+/// 24.5MP でエッジ 12.5 万本（1.5MB）が切り抜きの山の間ずっと生きて、ピーク RSS が
+/// 2〜3MB 上がった（Phase 38 の §19.6）。切り抜きの後に測れば、縮めた輝度面
+/// （11MB）は元画像と切り抜いた結果が生きている谷の底に収まる。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Survey {
     width: u32,
@@ -514,6 +539,7 @@ pub fn measure_with(survey: &Survey, image: &RgbaImage, area: Area<'_>) -> Quali
         high_band_db: spectrum_db.as_deref().and_then(spectrum::high_band_db),
         spectrum_db,
         local: blur.local,
+        settled_regions: None,
     }
 }
 

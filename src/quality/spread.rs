@@ -6,10 +6,9 @@ use super::luma::WorkLuma;
 
 /// 測るエッジの 1 本。座標は測った面（`WorkLuma`）の画素。
 ///
-/// **12 バイトに詰める。** `cutout` は切り抜きの前に画像全体のエッジを拾って
-/// 切り抜きの間ずっと抱える（`quality::Survey`）ので、1 本の大きさがそのまま
-/// ピーク RSS に乗る。測った面の一辺は 3000px を超えない（`WORK_LONG_SIDE` の
-/// 2 倍未満）ので、座標は u16 に収まる。
+/// **12 バイトに詰める。** 画像全体のエッジは 24.5MP で 12.5 万本になり、1 本の
+/// 大きさがそのまま確保の大きさに乗る。測った面の一辺は 3000px を超えない
+/// （`WORK_LONG_SIDE` の 2 倍未満）ので、座標は u16 に収まる。
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct EdgeSample {
     pub x: u16,

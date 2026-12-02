@@ -113,12 +113,6 @@ pub fn run(args: &CutoutArgs) -> Result<CutoutReport> {
         )
     });
 
-    // **素材の出来の重い部分（原寸の走査とエッジ）は、切り抜きの前に済ませる。**
-    // 商品の領域（最終マスク）を待たずに取れる部分で、ここならまだ大きな確保が
-    // 積み上がっていない（`quality::Survey` の doc）。色の正規化を当てた実行では、
-    // 正した後の画素で測る
-    let survey = crate::quality::survey(&loaded.image);
-
     // **モデルは提案、利用者は決定。** 先にモデルの提案を敷いてから、利用者の
     // 指示を上から重ねる（`Constraints::overlay`）。重なった画素は利用者の
     // ものになり、`CONSTRAINT_CONFLICT` にはしない
@@ -347,15 +341,18 @@ pub fn run(args: &CutoutArgs) -> Result<CutoutReport> {
         },
     );
 
-    // **素材の出来は、元画像を手放す前に仕上げる**（スペクトルのタイルを原寸から
-    // 切り出す）。商品の領域は最終マスクの前景で、解き直し（`--edge-repair`）と
-    // 窪みの埋め戻しが済んだ後のもの——`mask.*` と同じマスクである
-    let quality = crate::quality::measure_with(
-        &survey,
-        &loaded.image,
-        crate::quality::Area::Mask(&result.mask),
-    );
-    drop(survey);
+    // **素材の出来は、元画像を手放す前に測る**（原寸の走査と、スペクトルのタイルの
+    // 切り出し）。商品の領域は最終マスクの前景で、解き直し（`--edge-repair`）と
+    // 窪みの埋め戻しが済んだ後のもの——`mask.*` と同じマスクである。
+    //
+    // **切り抜きの前に走査だけ済ませて結果を抱えておく分け方はしない。** 画像全体の
+    // エッジ（24.5MP で 1.5MB）が切り抜きの山に重なり、ピーク RSS が 2〜3MB 上がった
+    // （`quality::Survey` の doc）。ここは切り抜いた後で、大きな確保は元の山の内側に
+    // 収まる。色の正規化を当てた実行では、正した後の画素で測る
+    let mut quality =
+        crate::quality::measure(&loaded.image, crate::quality::Area::Mask(&result.mask));
+    // 結果は書き出しまで生きる。エッジごとの集計は区間へ束ねて手放す
+    quality.settle();
 
     // **元画像はここで手放す。** この先で元の画素を読むのは `--preview` の
     // 並べた図だけで、配置・影・書き出しはどれも切り抜いた結果のほうを使う。

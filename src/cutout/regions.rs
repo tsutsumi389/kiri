@@ -153,6 +153,9 @@ pub enum Measure {
     Roughness { step: f64, scale: f64 },
     /// 分子は背景寄りの画素、分母は判定できた画素、`seen` は帯の画素
     Rim,
+    /// 分子はぼけたエッジ、分母はセルで拾ったエッジ（`quality::blur`）。
+    /// `min` 本に満たないセルは種にしない
+    Blur { min: u64 },
 }
 
 impl Measure {
@@ -165,7 +168,7 @@ impl Measure {
         }
         let ratio = t.num as f64 / t.den as f64;
         match self {
-            Measure::Halo => Some(ratio),
+            Measure::Halo | Measure::Blur { .. } => Some(ratio),
             Measure::Roughness { step, scale } => Some(ratio / step / scale),
             Measure::Rim => (t.den * 2 >= t.seen).then_some(ratio),
         }
@@ -181,6 +184,7 @@ impl Measure {
         match self {
             Measure::Halo => t.den >= side,
             Measure::Roughness { .. } | Measure::Rim => t.den * 2 >= side,
+            Measure::Blur { min } => t.den >= min,
         }
     }
 }

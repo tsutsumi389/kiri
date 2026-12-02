@@ -110,6 +110,38 @@ $ kiri info product.jpg --json
 「単色背景で撮り直すことを検討してください」と言う。**`info` と `cutout` の
 どちらも「解けた」とは言わない。**
 
+## `quality` — 素材の出来
+
+切り抜く前に、素材そのものがぼけていないか・拡大されていないか・JPEG で潰れて
+いないかを測る。項目と警告（`SOURCE_BLURRY` / `SOURCE_LOW_EFFECTIVE_RESOLUTION` /
+`SOURCE_JPEG_BLOCKING`）は `cutout` と同じで、説明は
+[素材の出来を測る](05-6-verify.md#素材の出来を測るquality) にある。
+
+**`info` は切り抜かないので、商品の領域は近似である。** `subject.confidence` が
+`high` なら主体の矩形の中、そうでなければ画像全体で測る（`quality.measured_on` が
+`subject` / `image` を名乗る）。矩形の中の背景（織り目、影の縁、輪郭）も数えるので、
+背景だけが鮮明で商品がぼけている素材は見落としうるし、商品は鮮明で背景だけが
+ぼけている素材を言い過ぎうる（実写リモコンの背景だけを σ4 でぼかした素材で
+`blurred_share` 0.15）。**画像全体で測ったときは `SOURCE_BLURRY` を出さない**——
+奥や手前の背景がぼけているのは写真として普通だからである。決めるのは最終マスクの
+前景の内側で測る `cutout` のほうである。
+
+```
+$ kiri info remote.jpg --json | jq .quality
+{
+  "measured_on": "subject",
+  "edge_count": 19005,
+  "edge_spread": 0.89,
+  "edge_spread_px": 5.0835,
+  "blurred_share": 0.0,
+  "effective_long_side": 2978,
+  "effective_ratio": 0.5214,
+  "jpeg_blocking": 1.5559,
+  "jpeg_blocking_step": 0.9504,
+  "high_band_db": -36.8826
+}
+```
+
 ## `subject` — 商品はどこにあるか
 
 `subject` は「背景色から遠い画素の、最大の連結成分」である。背景推定が既に持って

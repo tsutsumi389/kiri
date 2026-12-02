@@ -82,6 +82,28 @@ pub fn run(args: &InfoArgs) -> Result<InfoReport> {
     // 求めたのに `flat` と出ている理由は、この 1 行にしか書いていない
     warnings.extend(analysis.field_skipped.clone());
 
+    // **素材の出来は切り抜きの前でも測れる。** 商品の領域は主体の矩形で取る
+    // （信頼度 High のときだけ。Low の矩形は商品でないことがある——キーボードでは
+    // 右端の 0.4%）。取れなければ画像全体で測る。背景の織り目や影も入るが、
+    // ぼけはセルの多数決で決めるので、商品のセルが多ければ揺れない。
+    // `cutout` は最終マスクの前景で測るので、同じ素材でも値は少し違いうる
+    let area = match subject.as_ref() {
+        Some(s) if s.confidence.is_high() => crate::quality::Area::Rect(s.bbox),
+        _ => crate::quality::Area::Image,
+    };
+    let product_known = matches!(area, crate::quality::Area::Rect(_));
+    let quality = crate::quality::measure(&loaded.image, area);
+    // **主体が分からないときはボケを言わない。** 画像全体には背景も入り、奥や手前の
+    // 背景がぼけているのは写真として普通である（実写リモコンを 1800px で切り出した
+    // 素材は、手前の不織布のボケだけで `blurred_share` 0.25 になった）。値は
+    // `quality` に返すので、判定は最終マスクで測る `cutout` に任せる
+    warnings.extend(
+        quality
+            .warnings()
+            .into_iter()
+            .filter(|w| product_known || w.code != WarningCode::SourceBlurry),
+    );
+
     Ok(InfoReport {
         schema_version: SCHEMA_VERSION,
         input: args.input.display().to_string(),
@@ -103,6 +125,7 @@ pub fn run(args: &InfoArgs) -> Result<InfoReport> {
         ),
         subject: subject.as_ref().map(|s| subject_report(s, subject_source)),
         segment: segment_report,
+        quality: quality.report(None),
         warnings,
     })
 }

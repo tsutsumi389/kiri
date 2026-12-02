@@ -269,7 +269,12 @@ $ kiri batch spec.json --json
 2. `kiri batch spec.json --json` で一括処理する
 3. 結果の `failed` / `rejected` / `with_warnings` と各項目の
    `mask.foreground_ratio` を検証する。`fail_on` を書いておけば、**終了コードだけで
-   「見るべき件があるか」が分かる**（4 なら失敗、5 なら不合格）
+   「見るべき件があるか」が分かる**（4 なら失敗、5 なら不合格）。
+   **`with_warnings` とテキスト出力の `!` 印は、素材の出来の警告（`SOURCE_BLURRY` /
+   `SOURCE_LOW_EFFECTIVE_RESOLUTION` / `SOURCE_JPEG_BLOCKING` / `OUTPUT_UPSCALED`）でも
+   数える**——切り方に問題が無くても、素材がぼけていれば数が増える。切り方の警告と
+   分けたいときは各項目の `warnings[].code` で仕分ける（終了コードは変わらない。
+   素材の出来は `fail_on` に明示したときだけ合否に入る）
 4. 失敗した項目だけ `tolerance` や `bbox` を調整して再実行する。
    **探索は `--dry-run` で回す**（成功している他の項目の成果物を壊さないため）
 5. それでも直らない項目は `kiri cutout --preview` で画像を見て判断する。

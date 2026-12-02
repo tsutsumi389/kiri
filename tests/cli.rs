@@ -10887,6 +10887,12 @@ fn every_published_unit_is_in_the_known_vocabulary() {
         // 2 の対数で数えた露出の段（`color.exposure_stops`）。`gain` と分けるのは
         // 0 の意味が逆（`gain` の 1 が `stops` の 0）で、負値が正常だからである
         "stops",
+        // 1 を超えるのが普通の比（`quality.jpeg_blocking` / `quality.output_scale`）
+        "factor",
+        // sRGB の符号値の上の輝度の差（`quality.jpeg_blocking_step`）
+        "luma",
+        // 低域に対するデシベル（`quality.high_band_db`）
+        "db",
         "bool",
         "enum",
         "path",
@@ -11313,6 +11319,8 @@ fn every_published_field_exists_in_the_result() {
                 "cutout" if path.starts_with("color.") => &normalised,
                 "cutout" if path.starts_with("compliance.") => &gated,
                 "cutout" if path.starts_with("settings.") => &profiled,
+                // キャンバスへ置いた実行にしか出ない（`canvas` ブロックと同じ規約）
+                "cutout" if path == "quality.output_scale" => &profiled,
                 "cutout" if path.starts_with("rotate.") => &rotated,
                 "lint" => &linted,
                 "compose" if wants_text => displayed.as_ref().unwrap(),
@@ -13559,6 +13567,23 @@ fn cutout_gated(input: &Path, output: &Path, extra: &[&str]) -> (i32, Value) {
     (out.status.code().unwrap(), json_stdout(&out))
 }
 
+/// `--fail-on` の指標の実測値。`mask.*` に無ければ `quality.*` から読む
+/// （キーが無い `quality.output_scale` は null として返る）。
+fn metric_value<'a>(v: &'a Value, metric: &str) -> &'a Value {
+    if v["mask"].get(metric).is_some() {
+        &v["mask"][metric]
+    } else {
+        &v["quality"][metric]
+    }
+}
+
+/// 値が `quality.*` にある指標か。
+fn metric_is_quality(metric: &str) -> bool {
+    kiri::compliance::Metric::ALL
+        .into_iter()
+        .any(|m| m.as_str() == metric && m.is_quality())
+}
+
 /// `compliance.checks[]` から 1 つの指標の判定を引く。
 fn check_of<'a>(v: &'a Value, name: &str) -> &'a Value {
     v["compliance"]["checks"]
@@ -13609,7 +13634,14 @@ fn every_metric_maps_a_threshold_to_an_exit_code() {
     assert_eq!(code, 0, "素材そのものが通らない: {base}");
 
     for metric in kiri::compliance::FAIL_ON_METRICS {
-        let measured = &base["mask"][metric];
+        let measured = metric_value(&base, metric);
+        // **素材の出来（`quality.*`）は合成画像では測れないものがある。**
+        // `output_scale` はキャンバスを使った実行にしか出ず、ここで測れなかった
+        // 指標の「測れない → unmeasurable」は次の検査が見る。測れたものは
+        // `mask.*` と同じ表で回す
+        if metric_is_quality(metric) && measured.is_null() {
+            continue;
+        }
         let (touching, clear) = match measured {
             Value::Bool(false) => {
                 let (code, v) = cutout_gated(&input, &output, &["--fail-on", metric]);
@@ -13674,17 +13706,31 @@ fn an_unmeasurable_metric_is_rejected_under_its_own_name() {
     let (_, base) = cutout_gated(&input, &output, &[]);
     let nullable: Vec<&str> = kiri::compliance::FAIL_ON_METRICS
         .into_iter()
-        .filter(|m| base["mask"][m].is_null())
+        .filter(|m| metric_value(&base, m).is_null())
         .collect();
+    let in_mask = nullable.iter().filter(|m| !metric_is_quality(m)).count();
     assert_eq!(
-        nullable.len(),
-        5,
+        in_mask, 5,
         "測れない指標が 5 つ揃っていない: {}",
         base["mask"]
     );
+    // 素材の出来も、エッジの無い素材では測れない（null）。同じ規約で落ちる
+    for metric in [
+        "edge_spread",
+        "blurred_share",
+        "effective_ratio",
+        "output_scale",
+    ] {
+        assert!(nullable.contains(&metric), "{metric}: {}", base["quality"]);
+    }
 
     for metric in nullable {
-        let spec = format!("{metric}>0.5");
+        // dB は 0 以下の値域なので、値域の中のしきい値で書く
+        let spec = if metric == "high_band_db" {
+            format!("{metric}>-50")
+        } else {
+            format!("{metric}>0.5")
+        };
         let (code, v) = cutout_gated(&input, &output, &["--fail-on", &spec]);
         assert_eq!(code, 5, "{spec} が通ってしまった: {v}");
         let check = check_of(&v, metric);
@@ -13871,7 +13917,11 @@ fn the_compliance_checks_are_in_a_deterministic_order() {
     assert!(order.windows(2).all(|w| w[0] <= w[1]), "{order:?}");
 }
 
-/// `--fail-on` が受ける指標と、schema が配る `mask.*` は**過不足なく一致する。**
+/// `--fail-on` が受ける指標と、schema が配る `mask.*` と `quality.*` の数値は
+/// **過不足なく一致する。**
+///
+/// `quality.*` のうち数値でない 2 つ（`measured_on` は綴り、`edge_count` は
+/// 測った本数で、しきい値を置く値ではない）だけは指標にしない。
 ///
 /// 片方に足してもう片方を忘れる、を構造的に防ぐ。忘れると「JSON に出ている
 /// 値の名前を書いたのに指標ではないと断られる」という、綴りを疑いようのない
@@ -13881,7 +13931,12 @@ fn the_fail_on_metrics_are_exactly_the_published_mask_fields() {
     let mut published: Vec<String> = fields_of(&schema_json())
         .into_iter()
         .filter_map(|f| f["path"].as_str().map(str::to_string))
-        .filter_map(|p| p.strip_prefix("mask.").map(str::to_string))
+        .filter_map(|p| {
+            p.strip_prefix("mask.")
+                .or_else(|| p.strip_prefix("quality."))
+                .map(str::to_string)
+        })
+        .filter(|p| p != "measured_on" && p != "edge_count")
         .collect();
     let mut ours: Vec<String> = kiri::compliance::FAIL_ON_METRICS
         .into_iter()

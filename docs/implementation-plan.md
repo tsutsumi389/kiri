@@ -308,3 +308,4 @@ test / MSRV を GitHub Actions へ移した。**新規のコードは無い**—
 | 16 | Phase 35: 切り抜きの残る逐次の段を並列にする | [16-phase-35.md](phases/16-phase-35.md) |
 | 17 | Phase 36: 切り抜きのピーク RSS を下げる | [17-phase-36.md](phases/17-phase-36.md) |
 | 18 | Phase 37: `--optimize` の候補をまたいで下ごしらえを使い回す | [18-phase-37.md](phases/18-phase-37.md) |
+| 19 | Phase 38: 素材の出来を測る（画質ゲート: ボケ・実効解像度・JPEG のブロック） | [19-phase-38.md](phases/19-phase-38.md) |

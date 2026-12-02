@@ -1259,7 +1259,9 @@ fn fail_on_long_help() -> String {
         "指標がこの条件に触れたら exit {} で返す（既定 off）。カンマ区切りで、\n\
          {DEFAULT_TOKEN} / <指標><演算子><値> / 真偽の指標の 3 種類を混ぜて書ける\n\
          （例 --fail-on '{DEFAULT_TOKEN},halo_ratio>0.05'）。\n\
-         指標は結果 JSON の mask.* のキーそのまま: {}。\n\
+         指標は結果 JSON の mask.* と quality.* のキーそのまま: {}。\n\
+         quality.*（素材の出来）は {DEFAULT_TOKEN} に入らないので、見るなら明示する\n\
+         （例 blurred_share>0.25）。キャンバスを使わない実行では output_scale が無く、測れない扱いになる。\n\
          演算子は {}。**これに触れたら不合格**である\
          （halo_ratio>0.10 は「0.10 を超えたら落とす」）。\n\
          **発火しえない条件は断る**（halo_ratio>1.0 は割合が 1 を超えないので\

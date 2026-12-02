@@ -122,37 +122,64 @@ impl Residues {
 /// 受け持つ。縦の段差は上下 1〜2 行を読むので、`rows` は `c0 - 1 .. c1 + 2`
 /// （画像の中に限る）を含んでいなければならない。
 ///
-/// 横は偶数の行だけ、縦は偶数の列だけを見る（半分で足りる）。整数で足すので、
-/// 塊の分け方で答えは動かない。
+/// 横は偶数の行だけを見る（半分で足りる）。縦はすべての行・列を見る。整数で
+/// 足すので、塊の分け方で答えは動かない。
+///
+/// **分岐を書かない。** 「平らか」を 0 / 1 の掛け算にして、余りごとの和を
+/// 8 本の箱へ足す。分岐で書くと 24.5MP で 7ms かかり、`info` の壁時計の予算
+/// （+5%）を 1 つで超えた。
 pub fn add_rows(rows: &[u8], first: usize, w: usize, h: usize, c0: usize, c1: usize) -> Residues {
     let mut r = Residues::default();
     if w < 2 * BLOCK || h < 2 * BLOCK {
         return r;
     }
     let row = |y: usize| &rows[(y - first) * w..(y - first + 1) * w];
-    let flat = |a: u8, b: u8| u32::from(a.abs_diff(b)) <= FLAT;
-    let step = |a: u8, b: u8| u64::from(u32::from(a.abs_diff(b)).min(DIFF_CAP));
+    // 隣どうしの段差（横）。位置 x は「x 列と x + 1 列のあいだ」
+    let n = w - 1;
+    let mut d = vec![0u8; n];
+    // 位置ごとの「数える段差」と「数えるか」。数えない位置は 0 のまま
+    let mut vals = vec![0u32; n];
+    let mut keeps = vec![0u32; n];
     for y in c0..c1 {
         if y % 2 == 0 {
             let line = row(y);
-            for x in 1..w - 2 {
-                if !flat(line[x], line[x - 1]) || !flat(line[x + 2], line[x + 1]) {
-                    continue;
+            for (o, pair) in d.iter_mut().zip(line.windows(2)) {
+                *o = pair[0].abs_diff(pair[1]);
+            }
+            // 位置 x は 1..n-1（両隣 x-1 と x+1 の段差を読む）
+            let lanes = vals[1..n - 1].iter_mut().zip(keeps[1..n - 1].iter_mut());
+            let around = d[..n - 2].iter().zip(&d[1..n - 1]).zip(&d[2..]);
+            for ((v, k), ((&left, &mid), &right)) in lanes.zip(around) {
+                let keep = u32::from(u32::from(left) <= FLAT && u32::from(right) <= FLAT);
+                *v = keep * u32::from(mid).min(DIFF_CAP);
+                *k = keep;
+            }
+            // 余り j の位置は 8i + j。8 本ずつ束ねて足す
+            let mut sum = [0u32; BLOCK];
+            let mut count = [0u32; BLOCK];
+            for (cv, ck) in vals.chunks(BLOCK).zip(keeps.chunks(BLOCK)) {
+                for j in 0..cv.len() {
+                    sum[j] += cv[j];
+                    count[j] += ck[j];
                 }
-                r.horizontal.sum[x % BLOCK] += step(line[x], line[x + 1]);
-                r.horizontal.count[x % BLOCK] += 1;
+            }
+            for k in 0..BLOCK {
+                r.horizontal.sum[k] += u64::from(sum[k]);
+                r.horizontal.count[k] += u64::from(count[k]);
             }
         }
         if y >= 1 && y + 2 < h {
             let (above, here, below, after) = (row(y - 1), row(y), row(y + 1), row(y + 2));
-            let res = y % BLOCK;
-            for x in (0..w).step_by(2) {
-                if !flat(here[x], above[x]) || !flat(after[x], below[x]) {
-                    continue;
-                }
-                r.vertical.sum[res] += step(here[x], below[x]);
-                r.vertical.count[res] += 1;
+            let (mut sum, mut count) = (0u32, 0u32);
+            let columns = above.iter().zip(here).zip(below).zip(after);
+            for (((&a, &m), &b), &f) in columns {
+                let keep =
+                    u32::from(u32::from(m.abs_diff(a)) <= FLAT && u32::from(f.abs_diff(b)) <= FLAT);
+                sum += keep * u32::from(m.abs_diff(b)).min(DIFF_CAP);
+                count += keep;
             }
+            r.vertical.sum[y % BLOCK] += u64::from(sum);
+            r.vertical.count[y % BLOCK] += u64::from(count);
         }
     }
     r

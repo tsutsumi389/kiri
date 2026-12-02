@@ -17,6 +17,21 @@ pub const WORK_LONG_SIDE: u32 = 1500;
 /// 1 つの塊が受け持つ原寸の行の数（の目安。縮める倍率の倍数へ切り上げる）。
 const CHUNK_ROWS: usize = 32;
 
+/// JPEG の格子の段差を数える画素の目安。**大きな画像では塊を間引いて数える。**
+///
+/// 段差は統計なので全行は要らない。全行で数えると 24.5MP で 7ms かかり、
+/// `info` の壁時計の予算（+5%）を 1 つで使い切った。画素数がこの目安の何倍かで
+/// 間隔を決め（`blocking_every`、上限 8）、その間隔おきの塊でだけ数える——
+/// 24.5MP は 6 つに 1 つ、12MP は 3 つに 1 つで、400 万画素までは全部を数える。
+/// 塊は 32 行なので、格子の 8 通りの余りはどの塊にも揃う。**小さい画像を
+/// 間引かないのは、間引くと標本が先頭の数十行（背景だけ）に偏るためである**
+const BLOCKING_PIXELS: usize = 4_000_000;
+
+/// 段差を数える塊の間隔（1 なら全部）。
+fn blocking_every(w: usize, h: usize) -> usize {
+    ((w * h) / BLOCKING_PIXELS).clamp(1, 8)
+}
+
 /// 画素の輝度（sRGB の符号値のまま、0〜255）。Rec.601 の重み。
 ///
 /// **線形光に戻さない。** ピントの鋭さも JPEG のブロックも、人が見る符号値の
@@ -69,6 +84,7 @@ pub fn scan(image: &RgbaImage) -> (WorkLuma, Residues) {
     let span = k * (CHUNK_ROWS / k).max(1);
     let starts: Vec<usize> = (0..hu).step_by(span).collect();
     let area = (k * k) as f32;
+    let every = blocking_every(wu, hu);
     let parts: Vec<(Residues, Vec<f32>)> = starts
         .into_par_iter()
         .map(|c0| {
@@ -87,7 +103,12 @@ pub fn scan(image: &RgbaImage) -> (WorkLuma, Residues) {
                     *o = luma_of(p) as u8;
                 }
             }
-            let residues = blocking::add_rows(&rows, first, wu, hu, c0, c1);
+            // 段差は間引いた塊でだけ数える（`BLOCKING_PIXELS`）
+            let residues = if (c0 / span) % every == 0 {
+                blocking::add_rows(&rows, first, wu, hu, c0, c1)
+            } else {
+                Residues::default()
+            };
             let mut work = Vec::new();
             let mut sums = vec![0u32; ww];
             for wy in c0 / k..(c1.div_ceil(k)).min(wh) {
@@ -157,7 +178,16 @@ mod tests {
         assert_eq!(luma.at(0, 0), 0.0);
         assert_eq!(luma.at(1, 0), 100.0);
         assert_eq!(luma.at(0, 1), 100.0);
+        // 400 万画素に満たないので、全部の塊を数える
         assert_eq!(residues, blocking::residues(&img));
+    }
+
+    #[test]
+    fn only_large_images_skip_rows_for_the_blocks() {
+        assert_eq!(blocking_every(2000, 1500), 1);
+        assert_eq!(blocking_every(4032, 3024), 3);
+        assert_eq!(blocking_every(5712, 4284), 6);
+        assert_eq!(blocking_every(20000, 20000), 8);
     }
 
     #[test]

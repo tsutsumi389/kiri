@@ -33,7 +33,7 @@ use rayon::prelude::*;
 
 use crate::cutout::Mask;
 use crate::cutout::regions::{self, Grid, Measure, Region, Tally};
-use luma::{WorkLuma, scan};
+use luma::scan;
 use spread::{EdgeSample, edge_samples};
 
 /// ぼけたエッジとみなす立ち上がり幅（長辺 1000px 換算の px）。
@@ -57,12 +57,22 @@ pub const MIN_CELL_EDGES: u64 = 16;
 pub const MIN_CELLS: usize = 4;
 
 /// この値を超える `blurred_share` で `SOURCE_BLURRY` を出す。
+///
+/// 鮮明側の最大は 0.07（実写を長辺 1000px へ縮めた版）で 3.6 倍の余裕。劣化側で
+/// 最も近いのは左半分だけぼかした実写キーボード（`cutout` のマスクで 0.34、1.35 倍）
+/// で、全体のぼけ（σ 1px@1000）は 0.95 以上。全体の中位値ではなくセルの割合で
+/// 決めるのは、**部分的なボケ（被写界深度）が最も普通だから**である——左半分の
+/// ボケでも `edge_spread` は 0.80 のまま動かない
 pub const BLURRED_SHARE_WARN: f64 = 0.25;
 
 /// 実効解像度の打ち切りとみなす、低域からの落ち(dB)。
 pub const CUTOFF_DB: f64 = 25.0;
 
 /// この値を下回る `effective_ratio` を拡大済みとみなす。
+///
+/// 縮めただけの実写（2000px）は 0.93、2 倍に拡大した版は 0.51〜0.56。**比だけでは
+/// 決められない**——実写の原寸（スマートフォンの 12MP / 24.5MP）も 0.52〜0.59 で、
+/// 中身が画素数ほど細かくない。分けているのは `EFFECTIVE_LONG_SIDE_WARN` である
 pub const EFFECTIVE_RATIO_WARN: f64 = 0.75;
 
 /// 拡大済みでも、実効の長辺がこれ以上あれば警告しない(px)。
@@ -72,6 +82,11 @@ pub const EFFECTIVE_RATIO_WARN: f64 = 0.75;
 pub const EFFECTIVE_LONG_SIDE_WARN: u32 = 1500;
 
 /// この値を超える `jpeg_blocking` で `SOURCE_JPEG_BLOCKING` を出す。
+///
+/// **余裕がいちばん薄い。** 鮮明側の最大は品質 95 の実写リモコン（sips の JPEG）の
+/// 1.56、劣化側の最小は品質 75 で再圧縮した版の 1.98 で、その幾何平均に置いた
+/// （両側とも 1.12 倍）。品質 75 と 95 のあいだは内容で動くので、品質 85〜90 の
+/// 素材は出たり出なかったりする
 pub const JPEG_BLOCKING_WARN: f64 = 1.75;
 
 /// `SOURCE_JPEG_BLOCKING` を出すのに要る `jpeg_blocking_step`（輝度）。
@@ -79,15 +94,26 @@ pub const JPEG_BLOCKING_WARN: f64 = 1.75;
 /// **比だけでは、完全に平らな合成画像で誤る。** 背景が平らな合成画像を JPEG に
 /// すると、格子の中の段差がほぼ 0 になり、輝度 0.6 の段差で比が 13 になる
 /// （`tests/cli.rs` の合成の素材）。人の目に見えるのは段差そのものなので、
-/// 絶対の大きさも併せて見る。実写の JPEG 品質 75 は 1.24〜2.16、品質 90〜95 は
-/// 0.67〜1.06 で、品質 90〜95 を分けているのは比のほうである
+/// 絶対の大きさも併せて見る。実写の JPEG 品質 75 は 1.25〜2.15、品質 90〜95 は
+/// 0.68〜1.09 で、品質 90〜95 を分けているのは比のほうである
 pub const JPEG_STEP_MIN: f64 = 1.0;
 
 /// この値を超える `output_scale` で `OUTPUT_UPSCALED` を出す。
+///
+/// **実写を守るための値である。** 実写リモコン（中身は画素の 0.52）を
+/// `--auto --profile amazon` でキャンバス 3000 へ 0.63 倍で置くと、中身の倍率は 1.21 に
+/// なる。1.2 では鮮明な実写で出た。2 倍に拡大した版を同じ規格で置くと 1.57〜1.81
 pub const OUTPUT_SCALE_WARN: f64 = 1.50;
 
 /// スペクトルを測るタイルの最大数。
 pub const MAX_TILES: usize = 64;
+
+/// タイルの中心の候補にする、段差の大きいエッジの本数。
+///
+/// 重なるタイルは捨てるので、64 枚を取るのに要る候補は 64 本より多い。
+/// 1 本のエッジは走査線ごとに拾われ、64px のタイル 1 枚に数十本が入る。
+/// 4096 本あれば 64 枚に足りる（足りなければ取れた枚数で測る）
+const TILE_CANDIDATES: usize = 4096;
 
 /// 商品の面をどこから取ったか。結果 JSON の `quality.measured_on`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,8 +194,12 @@ pub struct Quality {
 pub struct BlurLocal {
     pub grid: Grid,
     pub cells: Vec<Tally>,
-    /// 原寸の座標と幅（長辺 1000px 換算の px、素材の px）
-    pub samples: Vec<(u32, u32, f64, f64)>,
+    /// 原寸の座標と、測った面での幅
+    pub samples: Vec<(u32, u32, f32)>,
+    /// 測った面の幅を長辺 1000px 換算へ直す倍率
+    pub to_1000: f64,
+    /// 測った面の幅を素材の px へ直す倍率（縮めた倍率）
+    pub factor: f64,
 }
 
 /// ぼけている区間 1 つ。
@@ -240,18 +270,17 @@ impl Quality {
             .into_iter()
             .map(|region| {
                 let (x1, y1, x2, y2) = region.bbox;
-                let mut at_1000 = Vec::new();
-                let mut px = Vec::new();
-                for &(x, y, a, p) in &local.samples {
-                    if x >= x1 && x <= x2 && y >= y1 && y <= y2 {
-                        at_1000.push(a);
-                        px.push(p);
-                    }
-                }
+                let mut widths: Vec<f64> = local
+                    .samples
+                    .iter()
+                    .filter(|&&(x, y, _)| x >= x1 && x <= x2 && y >= y1 && y <= y2)
+                    .map(|&(_, _, width)| f64::from(width))
+                    .collect();
+                let width = median(&mut widths).unwrap_or(0.0);
                 BlurRegion {
                     region,
-                    edge_spread: median(&mut at_1000).unwrap_or(0.0),
-                    edge_spread_px: median(&mut px).unwrap_or(0.0),
+                    edge_spread: width * local.to_1000,
+                    edge_spread_px: width * local.factor,
                 }
             })
             .collect()
@@ -263,40 +292,144 @@ fn median(values: &mut [f64]) -> Option<f64> {
     if values.is_empty() {
         return None;
     }
-    values.sort_by(f64::total_cmp);
-    Some(values[(values.len() - 1) / 2])
+    // 全体を並べる必要は無い（12 万本を並べると数 ms かかる）。選んだ位置の
+    // 値は、並べたときにそこへ来る値と同じである
+    let middle = (values.len() - 1) / 2;
+    let (_, value, _) = values.select_nth_unstable_by(middle, f64::total_cmp);
+    Some(*value)
 }
 
-/// 素材を測る。
-pub fn measure(image: &RgbaImage, area: Area<'_>) -> Quality {
+/// 原寸を舐めて集めたもの。**商品の領域を知らずに取れる部分**である。
+///
+/// `cutout` は商品の領域（最終マスク）が切り抜きの後でしか決まらないが、
+/// 原寸を舐める重い部分はそれを待たなくてよい。切り抜きの前、まだ大きな確保が
+/// 積み上がっていないうちに `survey` を済ませ、マスクが出たら `measure_with` で
+/// 仕上げる。**ピーク RSS を増やさないための分け方である**——切り抜きの後で
+/// 測ると、縮めた輝度面（24.5MP で 11MB）が診断の山（元画像・切り抜いた画像・
+/// マスクが全部生きている）にそのまま重なり、ピークが 8MB 上がった。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Survey {
+    width: u32,
+    height: u32,
+    plane: Plane,
+    /// 画像全体のエッジ。拾った順（行 → 列）
+    samples: Vec<EdgeSample>,
+    residues: blocking::Residues,
+}
+
+/// 縮めた面の寸法と倍率。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Plane {
+    width: u32,
+    height: u32,
+    factor: u32,
+}
+
+/// 原寸を 1 度だけ舐めて、縮めた面のエッジと JPEG の格子の段差を集める。
+pub fn survey(image: &RgbaImage) -> Survey {
+    survey_within(image, None)
+}
+
+/// `survey` の、走査を矩形（両端を含む原寸の `[x1, y1, x2, y2]`）の中に限る版。
+///
+/// 矩形の外のエッジは `measure_with` がどのみち捨てるので、先に分かっていれば
+/// 歩かずに済む（`info` の主体の矩形。24.5MP のリモコンでは画像の 35%）。
+/// マスクは切り抜きの後でしか決まらないので、`cutout` は画像全体を走査する。
+pub fn survey_within(image: &RgbaImage, rect: Option<[u32; 4]>) -> Survey {
     let (w, h) = image.dimensions();
-    let source = area.source();
     if w == 0 || h == 0 {
-        return Quality {
-            source,
+        return Survey {
             width: w,
             height: h,
-            edge_count: 0,
-            edge_spread: None,
-            edge_spread_px: None,
-            blurred_share: None,
-            effective_long_side: None,
-            effective_ratio: None,
-            jpeg_blocking: None,
-            jpeg_blocking_step: None,
-            local: BlurLocal::default(),
+            plane: Plane {
+                width: 0,
+                height: 0,
+                factor: 1,
+            },
+            samples: Vec::new(),
+            residues: blocking::Residues::default(),
         };
     }
-    // ブロックは原寸の全体、残り 2 つは縮めた面から。原寸は 1 度だけ舐める
+    // 段ごとの時間は `KIRI_STAGE_MS=1` のときだけ stderr へ出る（`cutout::stage`）
+    let mut stages = crate::cutout::stage::Stages::new();
     let (luma, residues) = scan(image);
-    let inside = inside_map(image, &luma, &area);
-    let samples = edge_samples(&luma, &|x, y| {
-        inside
-            .as_ref()
-            .is_none_or(|m| m[(y as usize) * (luma.width as usize) + x as usize])
-    });
-    let blur = blur_of(&luma, &samples, w, h);
-    let (effective_long_side, effective_ratio) = effective_of(image, &luma, &samples);
+    stages.mark("画質: 原寸の走査");
+    let plane = Plane {
+        width: luma.width,
+        height: luma.height,
+        factor: luma.factor,
+    };
+    let samples = match rect {
+        None => edge_samples(&luma, None, &|_, _| true),
+        Some(r) => {
+            // 中心が矩形に入りうる測った面の画素の範囲（外側へ 1 画素の余裕）
+            let f = plane.factor;
+            let window = [
+                (r[0] / f).saturating_sub(1),
+                (r[1] / f).saturating_sub(1),
+                r[2] / f + 1,
+                r[3] / f + 1,
+            ];
+            edge_samples(&luma, Some(window), &|x, y| {
+                inside(&Area::Rect(r), image, plane, x, y)
+            })
+        }
+    };
+    stages.mark("画質: エッジ");
+    stages.report();
+    Survey {
+        width: w,
+        height: h,
+        plane,
+        samples,
+        residues,
+    }
+}
+
+/// 素材を測る（`survey` と `measure_with` を続けて回す）。
+pub fn measure(image: &RgbaImage, area: Area<'_>) -> Quality {
+    let rect = match area {
+        Area::Rect(r) => Some(r),
+        _ => None,
+    };
+    measure_with(&survey_within(image, rect), image, area)
+}
+
+/// `survey` の結果を商品の領域へ絞って仕上げる。`image` は `survey` に渡した
+/// ものと同じ画素でなければならない（スペクトルのタイルを原寸から切り出す）。
+pub fn measure_with(survey: &Survey, image: &RgbaImage, area: Area<'_>) -> Quality {
+    let (w, h) = (survey.width, survey.height);
+    let source = area.source();
+    debug_assert_eq!(image.dimensions(), (w, h));
+    let mut stages = crate::cutout::stage::Stages::new();
+    let plane = survey.plane;
+    // 判定だけを並列に出し（並びは拾った順のまま）、ちょうどの大きさで集める
+    let keep: Vec<bool> = survey
+        .samples
+        .par_iter()
+        .map(|s| inside(&area, image, plane, u32::from(s.x), u32::from(s.y)))
+        .collect();
+    let mut samples: Vec<EdgeSample> = Vec::with_capacity(keep.iter().filter(|&&k| k).count());
+    samples.extend(
+        survey
+            .samples
+            .iter()
+            .zip(&keep)
+            .filter(|(_, k)| **k)
+            .map(|(s, _)| *s),
+    );
+    drop(keep);
+    stages.mark("画質: 商品の面");
+    let blur = blur_of(plane, &samples, w, h);
+    stages.mark("画質: セル");
+    let (effective_long_side, effective_ratio) = if w == 0 || h == 0 {
+        (None, None)
+    } else {
+        effective_of(image, plane, &samples)
+    };
+    stages.mark("画質: スペクトル");
+    stages.report();
+    let residues = &survey.residues;
     let (blocking, step) = (residues.ratio(), residues.step());
     Quality {
         source,
@@ -314,71 +447,38 @@ pub fn measure(image: &RgbaImage, area: Area<'_>) -> Quality {
     }
 }
 
-/// 測った面の画素ごとの「商品の中か」。全体を測るときは None。
-fn inside_map(image: &RgbaImage, luma: &WorkLuma, area: &Area<'_>) -> Option<Vec<bool>> {
-    let (ww, wh, f) = (luma.width as usize, luma.height as usize, luma.factor);
+/// 縮めた面の画素 `(x, y)` が商品の中か。
+///
+/// 縮めた面の画素は、それが覆う原寸の箱の中心で判定する。マスクとアルファは
+/// 前景をチェビシェフ距離 `AREA_GROW` まで広げて見る——輪郭のエッジは前景の
+/// 縁から外へ半分はみ出すので、前景の画素だけでは輪郭の外側半分を落とす。
+fn inside(area: &Area<'_>, image: &RgbaImage, plane: Plane, x: u32, y: u32) -> bool {
     let (w, h) = image.dimensions();
-    let centre = |x: usize, y: usize| {
-        (
-            (x as u32 * f + f / 2).min(w - 1),
-            (y as u32 * f + f / 2).min(h - 1),
-        )
-    };
-    let fill = |test: &(dyn Fn(u32, u32) -> bool + Sync)| {
-        let mut map = vec![false; ww * wh];
-        map.par_chunks_mut(ww).enumerate().for_each(|(y, line)| {
-            for (x, v) in line.iter_mut().enumerate() {
-                let (cx, cy) = centre(x, y);
-                *v = test(cx, cy);
-            }
-        });
-        map
+    let f = plane.factor;
+    let centre = |x: u32, y: u32| ((x * f + f / 2).min(w - 1), (y * f + f / 2).min(h - 1));
+    let near = |test: &dyn Fn(u32, u32) -> bool| {
+        let r = AREA_GROW as u32;
+        let (x0, x1) = (x.saturating_sub(r), (x + r).min(plane.width - 1));
+        let (y0, y1) = (y.saturating_sub(r), (y + r).min(plane.height - 1));
+        (y0..=y1).any(|yy| {
+            (x0..=x1).any(|xx| {
+                let (cx, cy) = centre(xx, yy);
+                test(cx, cy)
+            })
+        })
     };
     match area {
-        Area::Image => None,
-        Area::Rect([x1, y1, x2, y2]) => Some(fill(&|cx, cy| {
+        Area::Image => true,
+        Area::Rect([x1, y1, x2, y2]) => {
+            let (cx, cy) = centre(x, y);
             cx >= *x1 && cx <= *x2 && cy >= *y1 && cy <= *y2
-        })),
+        }
         Area::Mask(mask) => {
             let (mw, mh) = (mask.width(), mask.height());
-            let map = fill(&|cx, cy| mask.get(cx.min(mw - 1), cy.min(mh - 1)) >= 128);
-            Some(grow(&map, ww, wh, AREA_GROW))
+            near(&|cx, cy| mask.get(cx.min(mw - 1), cy.min(mh - 1)) >= 128)
         }
-        Area::Alpha => {
-            let map = fill(&|cx, cy| image.get_pixel(cx, cy)[3] >= 128);
-            Some(grow(&map, ww, wh, AREA_GROW))
-        }
+        Area::Alpha => near(&|cx, cy| image.get_pixel(cx, cy)[3] >= 128),
     }
-}
-
-/// 真の画素を、チェビシェフ距離 `r` まで広げる（行の窓 → 列の窓）。
-fn grow(map: &[bool], w: usize, h: usize, r: usize) -> Vec<bool> {
-    // 行の窓。窓の中の真の数を持ち回す
-    let mut rows = vec![false; map.len()];
-    rows.par_chunks_mut(w).enumerate().for_each(|(y, out)| {
-        let line = &map[y * w..(y + 1) * w];
-        let mut count = line[..r.min(w)].iter().filter(|&&v| v).count();
-        for x in 0..w {
-            if x + r < w && line[x + r] {
-                count += 1;
-            }
-            if x > r && line[x - r - 1] {
-                count -= 1;
-            }
-            out[x] = count > 0;
-        }
-    });
-    // 列の窓。出力の行ごとに、上下 r 行の論理和を取る
-    let mut out = vec![false; map.len()];
-    out.par_chunks_mut(w).enumerate().for_each(|(y, line)| {
-        let (a, b) = (y.saturating_sub(r), (y + r).min(h - 1));
-        for yy in a..=b {
-            for (o, &v) in line.iter_mut().zip(&rows[yy * w..(yy + 1) * w]) {
-                *o |= v;
-            }
-        }
-    });
-    out
 }
 
 struct Blur {
@@ -389,40 +489,47 @@ struct Blur {
 }
 
 /// 立ち上がり幅の中位値と、セルごとのぼけ。
-fn blur_of(luma: &WorkLuma, samples: &[EdgeSample], w: u32, h: u32) -> Blur {
+fn blur_of(luma: Plane, samples: &[EdgeSample], w: u32, h: u32) -> Blur {
     let work_long = f64::from(luma.width.max(luma.height));
     let to_1000 = 1000.0 / work_long;
     let factor = f64::from(luma.factor);
     let grid = Grid::new(w, h, crate::cutout::diagnostics::scale_at_1000(w, h));
     let mut cells = grid.tallies();
-    let mut kept = Vec::with_capacity(samples.len());
+    let mut kept: Vec<(u32, u32, f32)> = Vec::with_capacity(samples.len());
     for s in samples {
         let width = f64::from(s.width);
         let at_1000 = width * to_1000;
         let blurred = at_1000 > BLUR_WIDTH_AT_1000 && width > BLUR_WIDTH_MIN_PX;
         let f = luma.factor;
-        let (x, y) = ((s.x * f + f / 2).min(w - 1), (s.y * f + f / 2).min(h - 1));
+        let (x, y) = (
+            (u32::from(s.x) * f + f / 2).min(w - 1),
+            (u32::from(s.y) * f + f / 2).min(h - 1),
+        );
         let cell = &mut cells[grid.index(x, y)];
         cell.see(x, y);
         cell.den += 1;
         cell.num += u64::from(blurred);
-        kept.push((x, y, at_1000, width * factor));
+        kept.push((x, y, s.width));
     }
     let measurable: Vec<&Tally> = cells.iter().filter(|t| t.den >= MIN_CELL_EDGES).collect();
     let share = (measurable.len() >= MIN_CELLS).then(|| {
         let blurred = measurable.iter().filter(|t| t.num * 2 > t.den).count();
         blurred as f64 / measurable.len() as f64
     });
-    let mut at_1000: Vec<f64> = kept.iter().map(|k| k.2).collect();
-    let mut px: Vec<f64> = kept.iter().map(|k| k.3).collect();
+    // 2 つの中位値は同じエッジの幅を別の倍率で言い直したものなので、幅の
+    // 中位値を 1 度だけ選ぶ（正の倍率は並びを変えない）
+    let mut widths: Vec<f64> = kept.iter().map(|k| f64::from(k.2)).collect();
+    let width = median(&mut widths);
     Blur {
-        spread: median(&mut at_1000),
-        spread_px: median(&mut px),
+        spread: width.map(|v| v * to_1000),
+        spread_px: width.map(|v| v * factor),
         share,
         local: BlurLocal {
             grid,
             cells,
             samples: kept,
+            to_1000,
+            factor,
         },
     }
 }
@@ -430,7 +537,7 @@ fn blur_of(luma: &WorkLuma, samples: &[EdgeSample], w: u32, h: u32) -> Blur {
 /// 段差の大きいエッジを中心に原寸のタイルを取り、スペクトルの打ち切りを測る。
 fn effective_of(
     image: &RgbaImage,
-    luma: &WorkLuma,
+    luma: Plane,
     samples: &[EdgeSample],
 ) -> (Option<u32>, Option<f64>) {
     let (w, h) = image.dimensions();
@@ -438,16 +545,27 @@ fn effective_of(
     if w < tile || h < tile {
         return (None, None);
     }
-    let mut order: Vec<&EdgeSample> = samples.iter().collect();
-    // 段差の降順。同じ段差は拾った順（行 → 列の決まった順）のまま
-    order.sort_by(|a, b| b.contrast.total_cmp(&a.contrast));
+    // 段差の降順。同じ段差は拾った順（行 → 列の決まった順）。**全体は並べない**
+    // ——タイルは重ならないものを上から 64 枚採るだけなので、上位の
+    // `TILE_CANDIDATES` 本を選んでから並べる。順序は（段差, 拾った順）の全順序
+    // なので、選び方で並びが変わらない
+    let mut order: Vec<(usize, &EdgeSample)> = samples.iter().enumerate().collect();
+    let key = |a: &(usize, &EdgeSample), b: &(usize, &EdgeSample)| {
+        b.1.contrast.total_cmp(&a.1.contrast).then(a.0.cmp(&b.0))
+    };
+    if order.len() > TILE_CANDIDATES {
+        order.select_nth_unstable_by(TILE_CANDIDATES - 1, key);
+        order.truncate(TILE_CANDIDATES);
+    }
+    order.sort_unstable_by(key);
+    let order = order.into_iter().map(|(_, s)| s);
     let f = luma.factor;
     let mut tiles: Vec<(u32, u32)> = Vec::new();
     for s in order {
         if tiles.len() >= MAX_TILES {
             break;
         }
-        let (cx, cy) = (s.x * f + f / 2, s.y * f + f / 2);
+        let (cx, cy) = (u32::from(s.x) * f + f / 2, u32::from(s.y) * f + f / 2);
         let x0 = cx.saturating_sub(tile / 2).min(w - tile);
         let y0 = cy.saturating_sub(tile / 2).min(h - tile);
         if tiles

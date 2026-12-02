@@ -90,7 +90,7 @@ fn row(name: &str, img: &RgbaImage, alpha: &GrayImage) -> Quality {
         String::new()
     };
     println!(
-        "| {name} | {w}x{h} | {} | {} | {} | {} | {} | {} | {} | {} | {ms:.0} | {regions}",
+        "| {name} | {w}x{h} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {ms:.0} | {regions}",
         q.edge_count,
         fmt(q.edge_spread, 2),
         fmt(q.edge_spread_px, 1),
@@ -98,6 +98,7 @@ fn row(name: &str, img: &RgbaImage, alpha: &GrayImage) -> Quality {
         q.effective_long_side.map_or("-".into(), |v| v.to_string()),
         fmt(q.effective_ratio, 2),
         fmt(q.jpeg_blocking, 2),
+        fmt(q.jpeg_blocking_step, 2),
         if warn.is_empty() {
             "-".to_string()
         } else {
@@ -151,15 +152,26 @@ fn write_variants(dir: &str, out: &str) {
 
 fn main() {
     let dir = std::env::args().nth(1).expect("ベンチのディレクトリを渡す");
+    if dir == "--time" {
+        // 同じ画像を 5 回測る（KIRI_STAGE_MS=1 で段ごとの時間が出る）
+        let path = std::env::args().nth(2).expect("画像を渡す");
+        let img = kiri::image_io::load::load(Path::new(&path)).unwrap().image;
+        for _ in 0..5 {
+            let t = Instant::now();
+            let _ = measure(&img, Area::Image);
+            eprintln!("measure {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
+        }
+        return;
+    }
     if std::env::args().nth(2).as_deref() == Some("--write") {
         let out = std::env::args().nth(3).expect("書き出し先を渡す");
         write_variants(&dir, &out);
         return;
     }
     println!(
-        "| 版 | 寸法 | エッジ | edge_spread | edge_spread_px | blurred_share | effective_long_side | effective_ratio | jpeg_blocking | 警告 | ms | 区間（x 範囲:幅@1000） |"
+        "| 版 | 寸法 | エッジ | edge_spread | edge_spread_px | blurred_share | effective_long_side | effective_ratio | jpeg_blocking | step | 警告 | ms | 区間（x 範囲:幅@1000） |"
     );
-    println!("|---|---|---|---|---|---|---|---|---|---|---|---|");
+    println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|");
     for name in ["keyboard", "remote"] {
         let img = image::open(Path::new(&dir).join(format!("{name}.png")))
             .unwrap()

@@ -119,9 +119,12 @@ $ kiri info product.jpg --json
 
 **`info` は切り抜かないので、商品の領域は近似である。** `subject.confidence` が
 `high` なら主体の矩形の中、そうでなければ画像全体で測る（`quality.measured_on` が
-`subject` / `image` を名乗る）。矩形の中の背景（織り目、影の縁）も数えるので、
-**背景だけが鮮明で商品がぼけている素材は `info` では見落としうる**。決めるのは
-最終マスクの前景で測る `cutout` のほうである。
+`subject` / `image` を名乗る）。矩形の中の背景（織り目、影の縁、輪郭）も数えるので、
+背景だけが鮮明で商品がぼけている素材は見落としうるし、商品は鮮明で背景だけが
+ぼけている素材を言い過ぎうる（実写リモコンの背景だけを σ4 でぼかした素材で
+`blurred_share` 0.15）。**画像全体で測ったときは `SOURCE_BLURRY` を出さない**——
+奥や手前の背景がぼけているのは写真として普通だからである。決めるのは最終マスクの
+前景の内側で測る `cutout` のほうである。
 
 ```
 $ kiri info remote.jpg --json | jq .quality
@@ -134,7 +137,8 @@ $ kiri info remote.jpg --json | jq .quality
   "effective_long_side": 2978,
   "effective_ratio": 0.5214,
   "jpeg_blocking": 1.5559,
-  "jpeg_blocking_step": 0.9504
+  "jpeg_blocking_step": 0.9504,
+  "high_band_db": -36.8826
 }
 ```
 

@@ -51,7 +51,7 @@ $ kiri cutout product.jpg -o out.jpg --profile amazon --fail-on default
 **エージェントから使うなら、まず `kiri schema --summary --json` を読ませる。**
 使うコマンドが決まったら `kiri schema cutout --brief --json` のようにその分だけ引く。
 オプションと警告・エラー code の一覧はそれが返すので、この README を文脈へ載せる
-必要はない（全体は 287KB あり、[絞り方](docs/commands/01-schema.md#必要な分だけ引く)を参照）。
+必要はない（全体は 289KB あり、[絞り方](docs/commands/01-schema.md#必要な分だけ引く)を参照）。
 
 ### Claude Code から使う
 

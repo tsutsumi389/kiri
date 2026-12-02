@@ -351,46 +351,64 @@ JPEG で潰れていることは、どれほどきれいに切れても成果物
 ```json
 "quality": {
   "measured_on": "mask",
-  "edge_count": 21592,
-  "edge_spread": 0.8595,
-  "edge_spread_px": 4.9092,
-  "blurred_share": 0.0098,
-  "effective_long_side": 2979,
-  "effective_ratio": 0.5216,
-  "jpeg_blocking": 1.5559,
-  "jpeg_blocking_step": 0.9504,
-  "output_scale": 0.8662
+  "edge_count": 14035,
+  "edge_spread": 1.0045,
+  "edge_spread_px": 2.009,
+  "blurred_share": 0.4407,
+  "effective_long_side": 1908,
+  "effective_ratio": 0.9542,
+  "jpeg_blocking": 1.0113,
+  "jpeg_blocking_step": 0.0075,
+  "high_band_db": -22.8406,
+  "output_scale": 0.9132
 }
 ```
 
 | 項目 | 何か | 警告 |
 |---|---|---|
-| `edge_spread` / `edge_spread_px` | 商品の輪郭と内部の強いエッジ（段差が輝度 40 以上）の 10–90% の立ち上がり幅の中位値。長辺 1000px 換算と素材の px | — |
+| `edge_spread` / `edge_spread_px` | 商品の強いエッジ（段差が輝度 40 以上）の 10–90% の立ち上がり幅の中位値。長辺 1000px 換算と素材の px | — |
 | `blurred_share` | 商品の領域を長辺 1000px 換算で 64px の格子に切り、ぼけているセルの割合 | `SOURCE_BLURRY`（0.25 を超える） |
-| `effective_long_side` / `effective_ratio` | 原寸のタイルのスペクトルが低域から 25dB 落ちる周波数から推した、中身の細かさの長辺とその比 | `SOURCE_LOW_EFFECTIVE_RESOLUTION`（比 < 0.75 かつ長辺 < 1500） |
+| `effective_long_side` / `effective_ratio` | 原寸のタイルのスペクトルが低域から 25dB 落ちる周波数から推した、中身の細かさの長辺とその比 | `SOURCE_LOW_EFFECTIVE_RESOLUTION`（下の 3 つすべて） |
+| `high_band_db` | スペクトルのナイキストの 3/4 より上の平均（低域に対する dB）。補間で拡大した素材はここが空になる | 同上（比 < 0.75、長辺 < 1500、`high_band_db` < -40） |
 | `jpeg_blocking` / `jpeg_blocking_step` | 平らな所での 8x8 格子の境の段差と中の段差の比と差 | `SOURCE_JPEG_BLOCKING`（比 > 1.75 かつ差 ≥ 1.0） |
-| `output_scale` | キャンバスへ置いた中身の、実効解像度に対する倍率（キャンバスを使ったときだけ） | `OUTPUT_UPSCALED`（> 1.5 で、`canvas.scale` ≤ 1） |
+| `output_scale` | キャンバスへ置いた中身の、実効解像度に対する倍率（キャンバスを使ったときだけ） | `OUTPUT_UPSCALED`（> 1.5 で、`canvas.scale` ≤ 1 で、素材が拡大済みのとき） |
 
-- **商品の領域は `cutout` では最終マスクの前景**（`mask.*` と同じマスク）、`info` では
-  主体の矩形（`subject.confidence` が `high` のとき）か画像全体である（`measured_on`）。
-  背景の織り目は鮮明なエッジに見えるので、混ぜるとぼけた商品を鮮明と言う。`info` の
-  判定は近似で、**決めるのは `cutout` のほう**である
+- **商品の領域は `cutout` では最終マスクの前景の内側**（`mask.*` と同じマスクを、測った面で
+  4px 削ったもの）、`info` では主体の矩形（`subject.confidence` が `high` のとき）か
+  画像全体である（`measured_on`）。**`cutout` は輪郭そのものを数えない**——輪郭の外側の
+  半分は背景で、背景だけがぼけた写真（被写界深度）では輪郭が広がって見えるため。
+  模様の無い商品（白いマグ）は内側にエッジが無いので測れない（null）
+- **`info` の判定は近似である。** 矩形には背景も入り、主体が分からないときは画像全体を
+  測る。**主体が分からない（`measured_on` が `image`）ときは `SOURCE_BLURRY` を出さない**
+  ——奥や手前の背景がぼけているのは写真として普通だからである。値は返すので、決めるのは
+  `cutout` のほうである
 - **ボケは「エッジがあればその鋭さ」で測る。** 分散や勾配の強さは、模様の無い商品
   （白いマグ）で鮮明でも小さい。エッジが足りなければ値は null で、警告も出さない
   ——**未測定を合格と混ぜない**
-- **縮めただけの鮮明な素材をぼけと呼ばない。** 幅は長辺 1000px 換算で判定するが、
-  素材の画素で見ても広い（測った面で 2.5px を超える）エッジだけを数える
+- **ぼけたエッジは「長辺 1000px 換算で幅 2.0 超」かつ「測った面で幅 3.0px 超」**、
+  ぼけたセルは「エッジの 3/4 を超えてぼけている」もの。**測った面**は素材を整数倍で
+  縮めた輝度面（長辺 1500〜3000px）で、24.5MP（倍率 3）なら測った面の 3px は素材の
+  9px にあたる。後ろの 2 つの条件は、縮めただけの鮮明な素材と、スマートフォンの写真を
+  拡大縮小せずに切り出した素材（画素の単位で既に柔らかい）を守る
 - **ボケと拡大は 2 度言わない。** ぼけた素材は実効解像度も低く出るので、
   `SOURCE_BLURRY` が出たら `SOURCE_LOW_EFFECTIVE_RESOLUTION` と `OUTPUT_UPSCALED` は
   出さない（直す手が違う）
-- **スマートフォンの写真は画素数より中身が粗い**（24.5MP の実写で `effective_ratio`
-  0.52）。比だけでは拡大済みの素材と区別できないので、実効の長辺が 1500 以上
-  残っていれば警告しない
+- **スマートフォンの写真は画素数より中身が粗い**（実写の原寸と切り出しで
+  `effective_ratio` 0.52〜0.62）。2 倍に拡大した素材（0.44〜0.59）と比では分けられない
+  ので、補間の痕跡（`high_band_db` が -40 を下回る）を要る条件にした。**拡大した後に
+  JPEG で保存し直した素材は、圧縮の雑音が高域を埋めるので多くは見逃す**——誤って
+  警告するより見逃すほうを選んでいる
+- **`OUTPUT_UPSCALED` は拡大済みの素材にしか出ない。** 加工していない写真を
+  画素で 0.94 倍に置くと `output_scale` は 1.7 を超えるが、それは写真の性質で、
+  それより細かい素材は無い
 - **`--fail-on default` には入らない。** `default` は `--optimize` と同じ「この切り抜きは
   納品してよいか」の集合で、素材の出来は切り方では動かない。見たいときは
   `--fail-on 'default,blurred_share>0.25'` のように明示する（キャンバスを使わない
   実行の `output_scale` は無いので `unmeasurable` になる）
-- `kiri lint` も同じ測り方で警告だけを足す。**`passed` は変えない**（[kiri lint](07-lint.md)）
+- `kiri lint` は完成品を同じ指標で測って警告だけを足す。**`passed` は変えない**。透過を
+  持つ完成品は白の下地へ合成し、不透明な画素の内側だけを測る（[kiri lint](07-lint.md)）
+- **`batch` の `with_warnings` とテキスト出力の `!` 印は、素材の出来の警告でも数える**
+  （[kiri batch](06-batch.md)）。終了コードは変わらない
 
 **`SOURCE_BLURRY` は場所も言う。** 部分的なボケ（被写界深度）が最も普通なので、
 `data.regions` が[縁の警告と同じ規約](#警告は場所も言うdataregions)で、ぼけている
@@ -401,15 +419,15 @@ JPEG で潰れていることは、どれほどきれいに切れても成果物
 ```json
 {
   "code": "SOURCE_BLURRY",
-  "message": "商品の 34% がぼけています（エッジの立ち上がり幅の中位値 0.79px、長辺 1000px 換算）。最も悪い区間では立ち上がり幅が 11.9px（長辺 1000px 換算、素材で 23.9px）",
+  "message": "商品の 44% がぼけています（エッジの立ち上がり幅の中位値 1.00px、長辺 1000px 換算）。最も悪い区間では立ち上がり幅が 9.3px（長辺 1000px 換算、素材で 18.7px）",
   "hint": "ピントを商品に合わせて撮り直すか、加工前の元ファイルを使ってください",
   "data": {
-    "blurred_share": 0.3366,
-    "edge_spread": 0.7902,
-    "edge_spread_px": 1.5803,
+    "blurred_share": 0.4407,
+    "edge_spread": 1.0045,
+    "edge_spread_px": 2.009,
     "regions": [
-      {"bbox": [446, 1099, 488, 1140], "normalized_bbox": [0.2973, 0.5495, 0.326, 0.5705],
-       "score": 1.0, "edge_spread": 11.9304, "edge_spread_px": 23.8608}
+      {"bbox": [20, 735, 377, 1023], "normalized_bbox": [0.0133, 0.3675, 0.252, 0.512],
+       "score": 1.0, "edge_spread": 9.3333, "edge_spread_px": 18.6666}
     ],
     "share_threshold": 0.25,
     "width_threshold": 2.0
@@ -417,12 +435,11 @@ JPEG で潰れていることは、どれほどきれいに切れても成果物
 }
 ```
 
-（実写キーボードを 2000px に縮め、左半分だけ σ4 でぼかした素材の `cutout`。区間は
-4 個が左半分にあり、5 個目は右半分の下端の細い帯（y 0.96〜0.97）——ぼかしていない側の
-輪郭の下の縁で、もとから柔らかいエッジ（影の縁と見られる。未確認）を拾っている。
-全体の中位値 0.79 は鮮明な右半分に引かれて小さいままで、
-`blurred_share` と区間だけが部分的なボケを言う。**`score` が同じ区間は上・左から
-並ぶ**——幅の大小は区間ごとの `edge_spread` で比べる）
+（実写リモコンを 2000px に縮め、左半分だけ σ4 でぼかした素材の `cutout --profile amazon
+--bbox 0,0.33,1,0.67 --normalized`。区間は 4 個とも x 0.51 より左にある。全体の中位値
+1.00 は鮮明な右半分に引かれて小さいままで、`blurred_share` と区間だけが部分的なボケを
+言う。**`score` が同じ区間は上・左から並ぶ**——幅の大小は区間ごとの `edge_spread` で
+比べる）
 
 **柔らかいのが正しい素材**（ぬいぐるみ、布の毛羽）でも出ることがある。remedy は
 「区間を目で見て採否を決める」と言う。測定・しきい値の根拠・限界は
@@ -504,7 +521,7 @@ JPEG で潰れていることは、どれほどきれいに切れても成果物
 | `SOURCE_BLURRY` | 素材の商品の領域がぼけている（ピンボケ・被写界深度）。`data.regions` が悪い順の区間と、そこでの立ち上がり幅を言う（[素材の出来を測る](#素材の出来を測るquality)） |
 | `SOURCE_LOW_EFFECTIVE_RESOLUTION` | 素材の中身の解像度が画素数より低い（拡大済みの素材）。`data.effective_long_side` が実効の長辺 |
 | `SOURCE_JPEG_BLOCKING` | 素材に JPEG の 8x8 のブロックが出ている（強い圧縮か再圧縮） |
-| `OUTPUT_UPSCALED` | キャンバス配置で、中身を実効解像度より大きく引き伸ばした（画素の倍率は 1 以下で `CANVAS_UPSCALED` は出ていない） |
+| `OUTPUT_UPSCALED` | キャンバス配置で、拡大済みの素材の中身を実効解像度より大きく引き伸ばした（画素の倍率は 1 以下で `CANVAS_UPSCALED` は出ていない） |
 
 この表は `kiri schema --json` の `warnings[]` が同じものを返す。**README を読ませる
 代わりにそれを引けばよい。**
@@ -593,7 +610,7 @@ $ echo $?
   （`foreground_ratio` / `separability` / `halo_ratio` / `edge_width` /
   `contour_roughness` / `rim_contamination` / `touches_edge` と、素材の出来の
   `edge_spread` / `edge_spread_px` / `blurred_share` / `effective_long_side` /
-  `effective_ratio` / `jpeg_blocking` / `jpeg_blocking_step` / `output_scale`）。
+  `effective_ratio` / `jpeg_blocking` / `jpeg_blocking_step` / `high_band_db` / `output_scale`）。
   短縮形は無い——JSON から読んだ語をそのまま書けることのほうが、打鍵の短さより重い。
   **`quality.*` は `default` に入らない**（[素材の出来を測る](#素材の出来を測るquality)）
 - `default` は他と混ぜられる。同じ指標が `default` と明示の両方に現れたら

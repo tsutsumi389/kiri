@@ -174,11 +174,21 @@ exit 2、読めない・辿れないファイルは exit 3 である。
 
 ## 素材の出来は警告だけ
 
-画素を読める形式（JPEG / PNG / WebP）では、完成品の出来も `cutout` と同じ測り方で
-測り、`SOURCE_BLURRY` / `SOURCE_LOW_EFFECTIVE_RESOLUTION` / `SOURCE_JPEG_BLOCKING` を
-`warnings[]` に足す（[素材の出来を測る](05-6-verify.md#素材の出来を測るquality)）。
-商品の領域はアルファがあればアルファ、無ければ画像全体である（キャンバスの下地は
-平らなのでエッジを持たない）。
+画素を読める形式（JPEG / PNG / WebP）では、完成品の出来も `cutout` と同じ指標と
+しきい値で測り、`SOURCE_BLURRY` / `SOURCE_LOW_EFFECTIVE_RESOLUTION` /
+`SOURCE_JPEG_BLOCKING` を `warnings[]` に足す（[素材の出来を測る](05-6-verify.md#素材の出来を測るquality)）。
+商品の領域の取り方は `cutout` と違う。
+
+- **アルファがあれば、白の下地へ合成してから、不透明（アルファ 255）な内側だけを測る。**
+  透明な画素の下には切り抜く前の背景色などが残っていて、そのまま読むと素材の画素では
+  ない色を測る（拡大済みの中身を透明な下の鋭い模様のせいで鮮明と言った）。スペクトルの
+  タイルも、全体が不透明なところにしか置かない
+- アルファが無ければ画像全体を測る（キャンバスの下地は平らなのでエッジを持たない）
+
+確かめたのは、`cutout` が書いた透過 PNG（拡大済み・ぼけた・鮮明な素材から）と、
+`--profile` で書いた JPEG の完成品である（[Phase 38](../phases/19-phase-38.md)）。
+**拡大済みの素材から書いた JPEG の完成品は、圧縮の雑音が高域を埋めるので
+`SOURCE_LOW_EFFECTIVE_RESOLUTION` を見逃す**（素材の側の `cutout` では出る）。
 
 **`checks[]` にも `passed` にも入れない。** 規格の合否と素材の出来は別物で、ぼけた
 写真もモール規格は満たしうる。exit 5 は規格に触れたときだけである。`quality`

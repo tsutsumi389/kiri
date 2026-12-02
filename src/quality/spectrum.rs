@@ -143,6 +143,28 @@ pub fn cutoff_ratio(power: &[f64; BINS], db: f64) -> Option<f64> {
     Some(1.0)
 }
 
+/// 低域の基準で割った各刻みのパワー（dB）。基準が 0 なら空。
+pub fn levels_db(power: &[f64; BINS]) -> Vec<f64> {
+    let (a, b) = REFERENCE_BINS;
+    let reference = power[a..=b].iter().sum::<f64>() / (b - a + 1) as f64;
+    if reference <= 0.0 {
+        return Vec::new();
+    }
+    power
+        .iter()
+        .map(|p| 10.0 * (p.max(f64::MIN_POSITIVE) / reference).log10())
+        .collect()
+}
+
+/// 高域として平均を取る最初の刻み（ナイキストの 3/4）。
+pub const HIGH_BAND_FROM: usize = 3 * (BINS - 1) / 4;
+
+/// `levels_db` の高域（`HIGH_BAND_FROM` からナイキストまで）の平均（dB）。
+pub fn high_band_db(levels: &[f64]) -> Option<f64> {
+    let band = levels.get(HIGH_BAND_FROM..)?;
+    (!band.is_empty()).then(|| band.iter().sum::<f64>() / band.len() as f64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -512,12 +512,15 @@ fn measure_pixels(args: &LintArgs, file_size: u64) -> Result<(Facts, Vec<Warning
     // 完成品はキャンバスの下地が平らなので、アルファが無ければ画像全体を測る。
     // 構図を見ない規格でも測る（24.5MP で十数 ms。背景推定の 0.08s とは桁が違う）
     let mut warnings = loaded.warnings();
-    let area = if loaded.has_alpha {
-        crate::quality::Area::Alpha
+    // 透過を持つ完成品は白の下地へ合成してから、不透明な内側だけを測る
+    // （`quality::flattened` と `quality::Area::Alpha`）
+    let quality = if loaded.has_alpha {
+        let flat = crate::quality::flattened(&loaded.image);
+        crate::quality::measure(&flat, crate::quality::Area::Alpha)
     } else {
-        crate::quality::Area::Image
+        crate::quality::measure(&loaded.image, crate::quality::Area::Image)
     };
-    warnings.extend(crate::quality::measure(&loaded.image, area).warnings());
+    warnings.extend(quality.warnings());
 
     // **構図を規定しない規格では 1 画素も見立てない**（`regulates_composition`）。
     // 出力は 1 バイトも変わらず、5.29MP で 0.08s を落とせる

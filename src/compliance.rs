@@ -54,6 +54,7 @@ pub enum Metric {
     EffectiveRatio,
     JpegBlocking,
     JpegBlockingStep,
+    HighBandDb,
     OutputScale,
 }
 
@@ -62,7 +63,7 @@ impl Metric {
     ///
     /// 指定の順や `HashMap` の順に依存させない。同じ入力を 2 回走らせて
     /// `checks[]` の並びが変わると、差分で結果を見張れなくなる。
-    pub const ALL: [Metric; 15] = [
+    pub const ALL: [Metric; 16] = [
         Metric::ForegroundRatio,
         Metric::Separability,
         Metric::HaloRatio,
@@ -77,6 +78,7 @@ impl Metric {
         Metric::EffectiveRatio,
         Metric::JpegBlocking,
         Metric::JpegBlockingStep,
+        Metric::HighBandDb,
         Metric::OutputScale,
     ];
 
@@ -96,6 +98,7 @@ impl Metric {
             Metric::EffectiveRatio => "effective_ratio",
             Metric::JpegBlocking => "jpeg_blocking",
             Metric::JpegBlockingStep => "jpeg_blocking_step",
+            Metric::HighBandDb => "high_band_db",
             Metric::OutputScale => "output_scale",
         }
     }
@@ -111,6 +114,7 @@ impl Metric {
                 | Metric::EffectiveRatio
                 | Metric::JpegBlocking
                 | Metric::JpegBlockingStep
+                | Metric::HighBandDb
                 | Metric::OutputScale
         )
     }
@@ -178,6 +182,8 @@ impl Metric {
             | Metric::JpegBlocking
             | Metric::JpegBlockingStep
             | Metric::OutputScale => (0.0, None),
+            // 低域に対する dB なので 0 以下（負が普通）
+            Metric::HighBandDb => (f64::NEG_INFINITY, Some(0.0)),
             // 真偽の指標はしきい値を取らない（`parse_rule` が先に分岐するので
             // ここへは来ない）。値を選べないことを 0 以上として表しておく
             Metric::TouchesEdge => (0.0, None),
@@ -227,6 +233,7 @@ impl Metric {
             | Metric::EffectiveRatio
             | Metric::JpegBlocking
             | Metric::JpegBlockingStep
+            | Metric::HighBandDb
             | Metric::OutputScale => &[],
         }
     }
@@ -247,7 +254,7 @@ impl Metric {
             (Metric::EdgeSpread | Metric::EdgeSpreadPx | Metric::BlurredShare, true) => {
                 Some(WarningCode::SourceBlurry)
             }
-            (Metric::EffectiveLongSide | Metric::EffectiveRatio, false) => {
+            (Metric::EffectiveLongSide | Metric::EffectiveRatio | Metric::HighBandDb, false) => {
                 Some(WarningCode::SourceLowEffectiveResolution)
             }
             (Metric::JpegBlocking | Metric::JpegBlockingStep, true) => {
@@ -288,6 +295,7 @@ impl Metric {
             Metric::EffectiveRatio => q(|r| r.effective_ratio),
             Metric::JpegBlocking => q(|r| r.jpeg_blocking),
             Metric::JpegBlockingStep => q(|r| r.jpeg_blocking_step),
+            Metric::HighBandDb => q(|r| r.high_band_db),
             Metric::OutputScale => q(|r| r.output_scale),
         }
     }
@@ -814,6 +822,7 @@ mod tests {
                 "effective_ratio",
                 "jpeg_blocking",
                 "jpeg_blocking_step",
+                "high_band_db",
                 "output_scale",
             ]
         );

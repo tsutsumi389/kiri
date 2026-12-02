@@ -83,7 +83,7 @@ pub fn scan(image: &RgbaImage) -> (WorkLuma, Residues) {
     // 塊の境を倍率の倍数に揃える。縮めた 1 行が 2 つの塊にまたがらない
     let span = k * (CHUNK_ROWS / k).max(1);
     let starts: Vec<usize> = (0..hu).step_by(span).collect();
-    let area = (k * k) as f32;
+    let area = (k as f64) * (k as f64);
     let every = blocking_every(wu, hu);
     let parts: Vec<(Residues, Vec<f32>)> = starts
         .into_par_iter()
@@ -110,7 +110,9 @@ pub fn scan(image: &RgbaImage) -> (WorkLuma, Residues) {
                 Residues::default()
             };
             let mut work = Vec::new();
-            let mut sums = vec![0u32; ww];
+            // 倍率は上限を持たない（長辺 600 万 px の細長い画像では 4000 を超え、
+            // 箱の和 k × k × 255 が u32 を溢れる）ので u64 で足す
+            let mut sums = vec![0u64; ww];
             for wy in c0 / k..(c1.div_ceil(k)).min(wh) {
                 sums.fill(0);
                 for dy in 0..k {
@@ -118,18 +120,18 @@ pub fn scan(image: &RgbaImage) -> (WorkLuma, Residues) {
                     let line = &rows[(y - first) * wu..(y - first + 1) * wu];
                     if wu >= ww * k {
                         for (sum, block) in sums.iter_mut().zip(line.chunks_exact(k)) {
-                            *sum += block.iter().map(|&v| u32::from(v)).sum::<u32>();
+                            *sum += block.iter().map(|&v| u64::from(v)).sum::<u64>();
                         }
                     } else {
                         // 幅が倍率に満たない（極端に細長い）ときだけ、末尾の列を繰り返す
                         for (wx, sum) in sums.iter_mut().enumerate() {
                             for dx in 0..k {
-                                *sum += u32::from(line[(wx * k + dx).min(wu - 1)]);
+                                *sum += u64::from(line[(wx * k + dx).min(wu - 1)]);
                             }
                         }
                     }
                 }
-                work.extend(sums.iter().map(|&s| s as f32 / area));
+                work.extend(sums.iter().map(|&s| (s as f64 / area) as f32));
             }
             (residues, work)
         })
@@ -188,6 +190,21 @@ mod tests {
         assert_eq!(blocking_every(4032, 3024), 3);
         assert_eq!(blocking_every(5712, 4284), 6);
         assert_eq!(blocking_every(20000, 20000), 8);
+    }
+
+    /// 長辺が 600 万 px を超える細長い画像では倍率が 4000 を超え、箱の和
+    /// k × k × 255 が u32 を溢れた（レビュー M2）。溢れずに平均が出る。
+    #[test]
+    fn an_extremely_thin_image_does_not_overflow_the_box_sums() {
+        let img = RgbaImage::from_pixel(1, 6_200_000, Rgba([200, 200, 200, 255]));
+        let (luma, _) = scan(&img);
+        assert!(luma.factor > 4105, "{}", luma.factor);
+        assert_eq!(luma.width, 1);
+        assert!(
+            luma.data.iter().all(|&v| (v - 200.0).abs() < 1e-3),
+            "{:?}",
+            &luma.data[..3]
+        );
     }
 
     #[test]

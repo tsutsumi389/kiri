@@ -587,6 +587,8 @@ pub struct QualityReport {
     pub jpeg_blocking: Option<f64>,
     /// 同じ 2 つの段差の差（輝度 0〜255）。比が大きくても段差が小さければ見えない
     pub jpeg_blocking_step: Option<f64>,
+    /// スペクトルのナイキストの 3/4 より上の平均（低域に対する dB）。拡大の痕跡
+    pub high_band_db: Option<f64>,
     /// キャンバスへ置いた中身の、実効解像度に対する倍率（`cutout` でキャンバスを
     /// 使ったときだけ出る。`canvas` ブロックと同じ規約）
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1557,12 +1559,15 @@ pub struct FieldEntry {
     pub appears_in: Vec<&'static str>,
     /// 値の種類。**語彙はこの一覧がすべてである**——`ratio` / `delta_e` /
     /// `gradient` / `px` / `px_at_1000` / `deg` / `deg_or_auto` / `ms` / `count` /
-    /// `quality` / `gain` / `stops` / `factor` / `luma` / `bool` / `enum` / `path` /
+    /// `quality` / `gain` / `stops` / `factor` / `luma` / `db` / `bool` / `enum` / `path` /
     /// `text` / `list` / `normalized_bbox`。
     ///
     /// `factor` は**1 を超えるのが普通の比**である（`quality.jpeg_blocking` は境と
     /// 中の段差の比、`quality.output_scale` は中身の倍率）。`gain` と分けるのは、
     /// 画素へ掛ける量ではなく測った比だからである
+    ///
+    /// `db` は**低域の強さに対するデシベル**である（`quality.high_band_db`）。0 以下が
+    /// 普通で、小さいほど高域が空である
     ///
     /// `luma` は**sRGB の符号値の上の輝度の差（0〜255）**である
     /// （`quality.jpeg_blocking_step`）。`delta_e` と分けるのは、色差ではなく

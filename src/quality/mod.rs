@@ -42,13 +42,30 @@ use spread::{EdgeSample, edge_samples};
 /// なる。表は docs/phases/19-phase-38.md。
 pub const BLUR_WIDTH_AT_1000: f64 = 2.0;
 
-/// ぼけたエッジとみなすのに要る、測った面での幅の下限(px)。
+/// ぼけたエッジとみなすのに要る、**測った面**（`luma::WorkLuma`）での幅の下限(px)。
 ///
-/// **縮小しただけの鮮明な素材を守るための下限である。** 測った面の上では、
-/// どれほど鮮明なエッジでも 10–90% の幅は 1.5px 前後ある（画素の格子そのもの）。
-/// 長辺 700px の素材ではそれが長辺 1000px 換算で 2.2 になり、換算の幅だけで
-/// 判定すると「縮めただけ」をぼけと呼ぶ。素材の画素で見ても広いときだけ数える。
-pub const BLUR_WIDTH_MIN_PX: f64 = 2.5;
+/// 素材の px ではない。測った面は素材を整数倍（`luma::work_factor`）で縮めた
+/// ものなので、倍率 3 の 24.5MP では測った面の 3.5px が素材の 10.5px にあたる。
+/// 倍率 1（長辺 3000px 未満）なら素材の px と同じである。
+///
+/// **小さい素材を守るための下限である。** 縮めただけの鮮明な素材は、測った面で
+/// 1.5px 前後（画素の格子そのもの）。スマートフォンの写真を拡大縮小せずに
+/// 切り出した素材は、画素の単位で既に柔らかく 2.5〜3px ある（12MP / 24.5MP の
+/// 実写）。どちらも長辺 1000px 換算では 2.0 を超えうる（長辺 1200px の切り出しで
+/// 2.5 前後）ので、換算の幅だけで判定するとぼけと呼ぶ。2.5 では実写の 1200px の
+/// 切り出しで `blurred_share` 0.30〜0.48 が出た（レビュー H1）。3.0 と
+/// `CELL_BLURRED_FRACTION` 0.75 の組で 0.01〜0.05、同じ切り出しを σ1（長辺 1000px
+/// 換算）でぼかした版は 0.41〜0.53。3.5 にするとそのぼかした版が 0.08〜0.14 に落ちる
+pub const BLUR_WIDTH_MIN_PX: f64 = 3.0;
+
+/// セルを「ぼけている」と言うのに要る、ぼけたエッジの割合（これを超える）。
+///
+/// **ピンボケはセルの中のエッジを残らずぼかすが、柔らかい中身（丸みのある側面の
+/// 陰影、光沢、接地影）は一部のエッジだけを広げる。** 過半数（0.5）で数えていた
+/// 版は、実写リモコンを拡大縮小せずに 1800px で切り出した素材で、側面の陰影の
+/// 並ぶ下縁が過半数を超えて `blurred_share` 0.32〜0.40 を出した（レビュー H1）。
+/// 0.75 で 0.14、同じ切り出しを σ1 でぼかした版は 0.86 のまま
+pub const CELL_BLURRED_FRACTION: f64 = 0.75;
 
 /// セルを「ぼけている」と言うのに要るエッジの本数。
 pub const MIN_CELL_EDGES: u64 = 16;
@@ -74,6 +91,17 @@ pub const CUTOFF_DB: f64 = 25.0;
 /// 決められない**——実写の原寸（スマートフォンの 12MP / 24.5MP）も 0.52〜0.59 で、
 /// 中身が画素数ほど細かくない。分けているのは `EFFECTIVE_LONG_SIDE_WARN` である
 pub const EFFECTIVE_RATIO_WARN: f64 = 0.75;
+
+/// 拡大の痕跡とみなす高域の強さの上限（低域の基準に対する dB）。
+///
+/// **比だけでは拡大と実写を分けられない**（実写の原寸と切り出しは 0.52〜0.62、
+/// 2 倍の拡大は 0.44〜0.59 で重なる。レビュー H1）。補間は元の画素のナイキストより
+/// 上を空にするので、ナイキストの 3/4 より上の平均（`high_band_db`）が落ちる。
+/// 実写は原寸・切り出し・縮小のどれも -16.5〜-36.0、拡大した版は -43.2〜-49.1 で、
+/// あいだの -40 に置いた。**拡大した後に JPEG で保存し直した素材は、圧縮の雑音が
+/// 高域を埋めて -34.5〜-41.1 になり、多くは見逃す**——誤って警告するより
+/// 見逃すほうを選んだ（EC の素材は切り出しが普通である）
+pub const HIGH_BAND_FLOOR_DB: f64 = -40.0;
 
 /// 拡大済みでも、実効の長辺がこれ以上あれば警告しない(px)。
 ///
@@ -159,8 +187,15 @@ impl Area<'_> {
     }
 }
 
-/// マスクとアルファの前景を、輪郭のエッジが入るよう外へ広げる幅（測った面の px）。
-const AREA_GROW: usize = 3;
+/// マスクとアルファの前景の、内側だけを数えるために削る幅（測った面の px）。
+///
+/// **輪郭そのもののエッジは数えない。** 輪郭の外側の半分は背景で、背景だけが
+/// ぼけた素材（被写界深度で奥がぼけた写真）では輪郭の幅が背景のぼけで広がる。
+/// 輪郭の外へ 3px 広げて数えていた版は、商品は鮮明で背景だけを σ2〜4 でぼかした
+/// 実写リモコンで `blurred_share` 0.26〜0.29 を出した（レビュー M1）。中心から
+/// この幅の窓がすべて前景であるエッジだけを数える。模様の無い商品は内側に
+/// エッジを持たないので測れなくなる（null）——未測定は警告しない
+const AREA_SHRINK: usize = 4;
 
 /// 測った値。
 #[derive(Debug, Clone, PartialEq)]
@@ -185,6 +220,12 @@ pub struct Quality {
     pub jpeg_blocking: Option<f64>,
     /// 格子の境の段差 − 中の段差（輝度）
     pub jpeg_blocking_step: Option<f64>,
+    /// ナイキストの 3/4 より上の高域の平均の強さ（低域の基準に対する dB）。
+    /// 拡大済みの素材はここがほぼ空になる（補間の痕跡）
+    pub high_band_db: Option<f64>,
+    /// タイルの平均パワースペクトル（低域の基準で割った dB、0〜ナイキスト）。
+    /// 道具（`examples/quality_bench.rs`）のためにだけ持ち、結果 JSON には出さない
+    pub spectrum_db: Option<Vec<f64>>,
     /// 区間を出すための局所の集計
     pub local: BlurLocal,
 }
@@ -233,6 +274,7 @@ impl Quality {
             && self
                 .effective_ratio
                 .is_some_and(|r| r < EFFECTIVE_RATIO_WARN)
+            && self.high_band_db.is_some_and(|d| d < HIGH_BAND_FLOOR_DB)
             && self
                 .effective_long_side
                 .is_some_and(|e| e < EFFECTIVE_LONG_SIDE_WARN)
@@ -263,7 +305,7 @@ impl Quality {
             Measure::Blur {
                 min: MIN_CELL_EDGES,
             },
-            0.5,
+            CELL_BLURRED_FRACTION,
             0,
         );
         found
@@ -386,6 +428,22 @@ pub fn survey_within(image: &RgbaImage, rect: Option<[u32; 4]>) -> Survey {
     }
 }
 
+/// 透過を持つ画像を、白の下地へ合成した複製にする（アルファはそのまま残す）。
+///
+/// **完成品（`lint`）を測る前に通す。** 透明な画素の下に残った色（切り抜きの前の
+/// 背景色など）は素材の画素ではないが、輝度は RGB しか見ないので、そのままでは
+/// 走査もタイルもそれを読む。白は完成品が置かれるいちばん普通の下地である。
+pub fn flattened(image: &RgbaImage) -> RgbaImage {
+    let mut out = image.clone();
+    for p in out.pixels_mut() {
+        let a = u32::from(p[3]);
+        for c in 0..3 {
+            p[c] = ((u32::from(p[c]) * a + 255 * (255 - a) + 127) / 255) as u8;
+        }
+    }
+    out
+}
+
 /// 素材を測る（`survey` と `measure_with` を続けて回す）。
 pub fn measure(image: &RgbaImage, area: Area<'_>) -> Quality {
     let rect = match area {
@@ -422,10 +480,20 @@ pub fn measure_with(survey: &Survey, image: &RgbaImage, area: Area<'_>) -> Quali
     stages.mark("画質: 商品の面");
     let blur = blur_of(plane, &samples, w, h);
     stages.mark("画質: セル");
-    let (effective_long_side, effective_ratio) = if w == 0 || h == 0 {
-        (None, None)
+    let (effective_long_side, effective_ratio, spectrum_db) = if w == 0 || h == 0 {
+        (None, None, None)
     } else {
-        effective_of(image, plane, &samples)
+        // アルファで測るときは、タイルが不透明な画素だけに載るものに限る
+        // （透明な下の色は素材の画素ではない）
+        let opaque = |x0: u32, y0: u32| {
+            let t = spectrum::TILE as u32;
+            (y0..y0 + t).all(|y| (x0..x0 + t).all(|x| image.get_pixel(x, y)[3] == 255))
+        };
+        let tile_ok: &dyn Fn(u32, u32) -> bool = match area {
+            Area::Alpha => &opaque,
+            _ => &|_, _| true,
+        };
+        effective_of(image, plane, &samples, tile_ok)
     };
     stages.mark("画質: スペクトル");
     stages.report();
@@ -443,6 +511,8 @@ pub fn measure_with(survey: &Survey, image: &RgbaImage, area: Area<'_>) -> Quali
         effective_ratio,
         jpeg_blocking: blocking,
         jpeg_blocking_step: blocking.and(step),
+        high_band_db: spectrum_db.as_deref().and_then(spectrum::high_band_db),
+        spectrum_db,
         local: blur.local,
     }
 }
@@ -450,18 +520,21 @@ pub fn measure_with(survey: &Survey, image: &RgbaImage, area: Area<'_>) -> Quali
 /// 縮めた面の画素 `(x, y)` が商品の中か。
 ///
 /// 縮めた面の画素は、それが覆う原寸の箱の中心で判定する。マスクとアルファは
-/// 前景をチェビシェフ距離 `AREA_GROW` まで広げて見る——輪郭のエッジは前景の
-/// 縁から外へ半分はみ出すので、前景の画素だけでは輪郭の外側半分を落とす。
+/// チェビシェフ距離 `AREA_SHRINK` の窓がすべて前景のときだけ中とする
+/// （輪郭を数えない理由は `AREA_SHRINK`）。アルファは 255 だけを前景とする
+/// ——半透明の縁の下の色は合成の途中で、素材の画素ではない
 fn inside(area: &Area<'_>, image: &RgbaImage, plane: Plane, x: u32, y: u32) -> bool {
     let (w, h) = image.dimensions();
     let f = plane.factor;
     let centre = |x: u32, y: u32| ((x * f + f / 2).min(w - 1), (y * f + f / 2).min(h - 1));
-    let near = |test: &dyn Fn(u32, u32) -> bool| {
-        let r = AREA_GROW as u32;
-        let (x0, x1) = (x.saturating_sub(r), (x + r).min(plane.width - 1));
-        let (y0, y1) = (y.saturating_sub(r), (y + r).min(plane.height - 1));
-        (y0..=y1).any(|yy| {
-            (x0..=x1).any(|xx| {
+    // 前景の内側（チェビシェフ距離 r の窓がすべて前景）だけを数える
+    let within = |test: &dyn Fn(u32, u32) -> bool| {
+        let r = AREA_SHRINK as u32;
+        if x < r || y < r || x + r >= plane.width || y + r >= plane.height {
+            return false;
+        }
+        (y - r..=y + r).all(|yy| {
+            (x - r..=x + r).all(|xx| {
                 let (cx, cy) = centre(xx, yy);
                 test(cx, cy)
             })
@@ -475,9 +548,9 @@ fn inside(area: &Area<'_>, image: &RgbaImage, plane: Plane, x: u32, y: u32) -> b
         }
         Area::Mask(mask) => {
             let (mw, mh) = (mask.width(), mask.height());
-            near(&|cx, cy| mask.get(cx.min(mw - 1), cy.min(mh - 1)) >= 128)
+            within(&|cx, cy| mask.get(cx.min(mw - 1), cy.min(mh - 1)) >= 128)
         }
-        Area::Alpha => near(&|cx, cy| image.get_pixel(cx, cy)[3] >= 128),
+        Area::Alpha => within(&|cx, cy| image.get_pixel(cx, cy)[3] == 255),
     }
 }
 
@@ -513,7 +586,10 @@ fn blur_of(luma: Plane, samples: &[EdgeSample], w: u32, h: u32) -> Blur {
     }
     let measurable: Vec<&Tally> = cells.iter().filter(|t| t.den >= MIN_CELL_EDGES).collect();
     let share = (measurable.len() >= MIN_CELLS).then(|| {
-        let blurred = measurable.iter().filter(|t| t.num * 2 > t.den).count();
+        let blurred = measurable
+            .iter()
+            .filter(|t| t.num as f64 > t.den as f64 * CELL_BLURRED_FRACTION)
+            .count();
         blurred as f64 / measurable.len() as f64
     });
     // 2 つの中位値は同じエッジの幅を別の倍率で言い直したものなので、幅の
@@ -539,11 +615,12 @@ fn effective_of(
     image: &RgbaImage,
     luma: Plane,
     samples: &[EdgeSample],
-) -> (Option<u32>, Option<f64>) {
+    tile_ok: &dyn Fn(u32, u32) -> bool,
+) -> (Option<u32>, Option<f64>, Option<Vec<f64>>) {
     let (w, h) = image.dimensions();
     let tile = spectrum::TILE as u32;
     if w < tile || h < tile {
-        return (None, None);
+        return (None, None, None);
     }
     // 段差の降順。同じ段差は拾った順（行 → 列の決まった順）。**全体は並べない**
     // ——タイルは重ならないものを上から 64 枚採るだけなので、上位の
@@ -571,20 +648,25 @@ fn effective_of(
         if tiles
             .iter()
             .any(|&(tx, ty)| tx.abs_diff(x0) < tile && ty.abs_diff(y0) < tile)
+            || !tile_ok(x0, y0)
         {
             continue;
         }
         tiles.push((x0, y0));
     }
     let Some(power) = spectrum::mean_power(image, &tiles) else {
-        return (None, None);
+        return (None, None, None);
     };
     let Some(ratio) = spectrum::cutoff_ratio(&power, CUTOFF_DB) else {
-        return (None, None);
+        return (None, None, None);
     };
     let long = image.width().max(image.height());
     let effective = (f64::from(long) * ratio).round() as u32;
-    (Some(effective), Some(ratio))
+    (
+        Some(effective),
+        Some(ratio),
+        Some(spectrum::levels_db(&power)),
+    )
 }
 
 #[cfg(test)]
@@ -802,6 +884,54 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(measure(&img, Area::Image), a);
         }
+    }
+
+    /// アルファで測るときは、不透明な内側だけを測る。透明な下に鋭い模様が
+    /// 残っていても、白へ合成すれば読まない（レビュー H3）。
+    #[test]
+    fn alpha_measures_only_the_opaque_inside() {
+        // 中央の不透明な四角はぼけた升、外は透明で、下に 1px の市松が残っている
+        let soft = blurred(&scene(800, 600, 12, 0), 3.0);
+        let img = RgbaImage::from_fn(800, 600, |x, y| {
+            let opaque = (150..650).contains(&x) && (100..500).contains(&y);
+            if opaque {
+                *soft.get_pixel(x, y)
+            } else {
+                let v = if (x + y) % 2 == 0 { 0 } else { 255 };
+                Rgba([v, v, v, 0])
+            }
+        });
+        let q = measure(&flattened(&img), Area::Alpha);
+        assert_eq!(q.source, Source::Alpha);
+        assert!(q.edge_count > 0, "{q:?}");
+        assert!(q.is_blurry(), "{q:?}");
+        // 白へ合成すると透明な部分は 255 になる
+        let flat = flattened(&img);
+        assert_eq!(flat.get_pixel(0, 1)[0], 255);
+        assert_eq!(flat.get_pixel(0, 1)[3], 0);
+    }
+
+    /// 前景の輪郭は数えない。商品の外だけがぼけていても、内側が鮮明ならぼけと言わない。
+    #[test]
+    fn a_blurred_surrounding_does_not_make_the_mask_blurry() {
+        let sharp = scene(800, 600, 12, 0);
+        let soft = blurred(&sharp, 6.0);
+        let img = RgbaImage::from_fn(800, 600, |x, y| {
+            let inside = (200..600).contains(&x) && (120..480).contains(&y);
+            if inside {
+                *sharp.get_pixel(x, y)
+            } else {
+                *soft.get_pixel(x, y)
+            }
+        });
+        let values: Vec<bool> = (0..600u32)
+            .flat_map(|y| {
+                (0..800u32).map(move |x| (200..600).contains(&x) && (120..480).contains(&y))
+            })
+            .collect();
+        let mask = Mask::from_bools(800, 600, &values);
+        let q = measure(&img, Area::Mask(&mask));
+        assert!(!q.is_blurry(), "{q:?}");
     }
 
     #[test]

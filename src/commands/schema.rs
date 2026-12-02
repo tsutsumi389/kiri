@@ -12,7 +12,7 @@
 //! 実装から離れ、離れた一覧は「指定したのに効かない」という最も追いにくい
 //! 失敗をそのまま招く。ここに書き写す余地を残さないことが要点である。
 //!
-//! **全体は大きい**（287KB ある）。呼ぶ前に要るのは使うコマンドの分だけ
+//! **全体は大きい**（289KB ある）。呼ぶ前に要るのは使うコマンドの分だけ
 //! なので、`<command>` で絞り、`--brief` で長い説明を落とし、`--summary` で
 //! 入口だけを返せるようにする。絞っても組み立て方は同じで、全体から削るだけである。
 
@@ -2020,13 +2020,16 @@ fn fields() -> Vec<FieldEntry> {
             null_means: Some("測れるエッジが 1 本も無かった。0（鋭い）ではない"),
             warns: vec![],
             gates: None,
-            summary: "商品の輪郭と内部の強いエッジの 10–90% の立ち上がり幅の中位値",
+            summary: "商品の強いエッジの 10–90% の立ち上がり幅の中位値（cutout は前景の内側のエッジだけ）",
             notes: Some(
                 "長辺 1000px へ縮めたときの px。鮮明な実写で 0.8 前後、σ 1px（長辺 1000px \
                  換算）のガウスぼかしで 2.5 前後になる。**分散や勾配の強さではなく幅を測る**\
                  ——模様の無い商品は鮮明でも勾配が小さい。全体の中位値なので、商品の一部だけが\
                  ぼけている（被写界深度）ときはここは小さいままで、blurred_share と \
-                 SOURCE_BLURRY の data.regions が言う",
+                 SOURCE_BLURRY の data.regions が言う。**cutout と lint（アルファ）は輪郭そのものを\
+                 数えない**——前景の縁から測った面で 4px 内側のエッジだけを数える。輪郭の外側の\
+                 半分は背景で、背景だけがぼけた素材で輪郭が広がって見えるため。info の矩形と\
+                 画像全体は輪郭も背景も数える",
             ),
         },
         FieldEntry {
@@ -2062,9 +2065,11 @@ fn fields() -> Vec<FieldEntry> {
             notes: Some(
                 "セルは長辺 1000px 換算で 64px の格子（mask.* の data.regions と同じ）。\
                  エッジを 16 本以上持つセルだけを数え、そのうち半分を超えるエッジが\
-                 「長辺 1000px 換算で 2px を超え、かつ測った面で 2.5px を超える」幅を持つ\
-                 セルをぼけていると呼ぶ。後ろの条件は縮めただけの鮮明な素材を守る\
-                 （小さい素材は換算の幅が大きく出る）。**SOURCE_BLURRY が出たときは \
+                 「長辺 1000px 換算で 2px を超え、かつ測った面（素材を整数倍で縮めた面）で\
+                 3.5px を超える」幅を持つ\
+                 セルをぼけていると呼ぶ。後ろの条件は小さい素材を守る——縮めただけの鮮明な\
+                 素材も、スマートフォンの写真を拡大縮小せずに切り出した素材（画素の単位で\
+                 2.5〜3px ある）も、換算の幅は大きく出る。**SOURCE_BLURRY が出たときは \
                  data.regions が場所を言う**——ぼけているセルを束ねた区間を悪い順に最大 \
                  5 個、bbox・normalized_bbox・score（区間の中でぼけているエッジの割合）・\
                  edge_spread / edge_spread_px（区間の中の幅の中位値）で返す",
@@ -2083,12 +2088,12 @@ fn fields() -> Vec<FieldEntry> {
             summary: "中身の細かさから見た実効の長辺。原寸のタイルのパワースペクトルが低域から \
                       25dB 落ちる周波数から推定する",
             notes: Some(
-                "SOURCE_LOW_EFFECTIVE_RESOLUTION は effective_ratio が 0.75 を下回り、かつ\
-                 ここが 1500 を下回るときに出る（SOURCE_BLURRY が出ていれば出さない——\
-                 ボケも高域を消すので、同じ原因を 2 つの code で言わない）。\
-                 **スマートフォンの写真は画素数より小さく出る**（24.5MP の実写で 0.52）。\
-                 長辺が 1500 以上残っていれば警告しないのはそのためである。\
-                 拡大の推定は甘い側に出る（2 倍に拡大した素材で 0.51〜0.56）",
+                "SOURCE_LOW_EFFECTIVE_RESOLUTION は effective_ratio が 0.75 を下回り、\
+                 ここが 1500 を下回り、high_band_db が -40 を下回るときに出る（SOURCE_BLURRY が\
+                 出ていれば出さない——ボケも高域を消すので、同じ原因を 2 つの code で言わない）。\
+                 **スマートフォンの写真は画素数より小さく出る**（実写の原寸と切り出しで\
+                 0.52〜0.62）ので、比だけでは拡大と分けられない。拡大の推定は甘い側に出る\
+                 （2 倍に拡大した素材で 0.44〜0.59）",
             ),
         },
         FieldEntry {
@@ -2102,8 +2107,26 @@ fn fields() -> Vec<FieldEntry> {
             summary: "effective_long_side / 実際の長辺",
             notes: Some(
                 "SOURCE_LOW_EFFECTIVE_RESOLUTION は複合条件なので warns に載せない——ここが 0.75 を\
-                 下回り、effective_long_side が 1500 を下回り、SOURCE_BLURRY が出ていないとき\
-                 に出る（effective_long_side の notes）",
+                 下回り、effective_long_side が 1500 を下回り、high_band_db が -40 を下回り、\
+                 SOURCE_BLURRY が出ていないときに出る（high_band_db の notes）",
+            ),
+        },
+        FieldEntry {
+            path: "quality.high_band_db",
+            appears_in: both(),
+            unit: "db",
+            nullable: true,
+            null_means: Some("スペクトルを測るタイルが取れなかった"),
+            warns: vec![],
+            gates: None,
+            summary: "スペクトルのナイキストの 3/4 より上の平均の強さ（低域に対する dB）。拡大の痕跡",
+            notes: Some(
+                "補間で拡大した素材は、元の画素のナイキストより上が空になるのでここが下がる\
+                 （実写は -16〜-36、拡大した版は -43〜-49）。SOURCE_LOW_EFFECTIVE_RESOLUTION には\
+                 ここが -40 を下回ることが要る——effective_ratio だけでは、画素の単位で柔らかい\
+                 スマートフォンの写真（0.52〜0.62）と 2 倍の拡大（0.44〜0.59）を分けられない。\
+                 拡大した後に JPEG で保存し直した素材は圧縮の雑音が高域を埋めるので、多くは\
+                 見逃す",
             ),
         },
         FieldEntry {
@@ -2153,8 +2176,10 @@ fn fields() -> Vec<FieldEntry> {
                 "--canvas か --profile でキャンバスへ置いたときだけ出る。canvas.scale は画素の\
                  倍率で、拡大済みの素材を縮めて置いても、中身はここが言う倍率で引き伸ばされて\
                  いる。OUTPUT_UPSCALED は複合条件なので warns に載せない——ここが 1.5 を\
-                 超え、canvas.scale が 1 以下（CANVAS_UPSCALED が出ていない）で、\
-                 SOURCE_BLURRY も出ていないときだけ出る",
+                 超え、canvas.scale が 1 以下（CANVAS_UPSCALED が出ていない）で、素材が拡大済み\
+                 （SOURCE_LOW_EFFECTIVE_RESOLUTION と同じ条件）のときだけ出る。加工していない\
+                 実写はここが 1.5 を超えても出ない（中身が画素数ほど細かくないのは写真の性質で、\
+                 それより細かい素材は無い）",
             ),
         },
         FieldEntry {

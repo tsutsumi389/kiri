@@ -27,6 +27,7 @@ impl Quality {
             effective_ratio: self.effective_ratio.map(round4),
             jpeg_blocking: self.jpeg_blocking.map(round4),
             jpeg_blocking_step: self.jpeg_blocking_step.map(round4),
+            high_band_db: self.high_band_db.map(round4),
             output_scale: output_scale.map(round4),
         }
     }
@@ -58,6 +59,11 @@ impl Quality {
                 .with_data("effective_long_side", effective)
                 .with_data("long_side", self.long_side())
                 .with_data("effective_ratio", round4(ratio))
+                .with_data(
+                    "high_band_db",
+                    round4(self.high_band_db.unwrap_or_default()),
+                )
+                .with_data("high_band_threshold", super::HIGH_BAND_FLOOR_DB)
                 .with_data("ratio_threshold", EFFECTIVE_RATIO_WARN)
                 .with_data("long_side_threshold", EFFECTIVE_LONG_SIDE_WARN),
             );
@@ -134,16 +140,15 @@ impl Quality {
     /// ——拡大済みの素材を、その画素の長辺で選んだ大きなキャンバスへ置いた場合
     /// である。
     ///
-    /// **ぼけていると言ったときも出さない。** ぼけた素材は実効解像度が低く出る
-    /// ので倍率は必ず大きくなるが、それは拡大の話ではなくボケの話である
-    /// （`is_low_resolution` と同じ判断）。
+    /// **素材が拡大済みと言えるときだけ出す**（`is_low_resolution`）。実写は中身が
+    /// 画素数ほど細かくない（スマートフォンの原寸で `effective_ratio` 0.52〜0.59）
+    /// ので、倍率だけで決めると、加工していない原寸の素材を画素で 0.94 倍に置いた
+    /// だけで 1.78 倍と言った（レビュー H2）。実写の原寸より上の素材は無いので、
+    /// その素材に「解像度の高い素材を使う」は実行できない手である。ぼけた素材も
+    /// 出さない（拡大ではなくボケの話で、`is_low_resolution` が偽になる）
     pub fn output_warning(&self, canvas_scale: f64) -> Option<Warning> {
         let scale = self.output_scale(canvas_scale);
-        if canvas_scale > 1.0
-            || scale <= OUTPUT_SCALE_WARN
-            || self.effective_ratio.is_none()
-            || self.is_blurry()
-        {
+        if canvas_scale > 1.0 || scale <= OUTPUT_SCALE_WARN || !self.is_low_resolution() {
             return None;
         }
         let effective = self.effective_long_side.unwrap_or_default();

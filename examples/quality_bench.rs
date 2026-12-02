@@ -90,13 +90,14 @@ fn row(name: &str, img: &RgbaImage, alpha: &GrayImage) -> Quality {
         String::new()
     };
     println!(
-        "| {name} | {w}x{h} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {ms:.0} | {regions}",
+        "| {name} | {w}x{h} | {} | {} | {} | {} | {} | {} / {} | {} | {} | {} | {ms:.0} | {regions}",
         q.edge_count,
         fmt(q.edge_spread, 2),
         fmt(q.edge_spread_px, 1),
         fmt(q.blurred_share, 2),
         q.effective_long_side.map_or("-".into(), |v| v.to_string()),
         fmt(q.effective_ratio, 2),
+        fmt(q.high_band_db, 1),
         fmt(q.jpeg_blocking, 2),
         fmt(q.jpeg_blocking_step, 2),
         if warn.is_empty() {
@@ -105,6 +106,17 @@ fn row(name: &str, img: &RgbaImage, alpha: &GrayImage) -> Quality {
             warn.join(" ")
         },
     );
+    if std::env::var_os("SPEC").is_some() {
+        if let Some(db) = &q.spectrum_db {
+            let v: Vec<String> = db
+                .iter()
+                .skip(8)
+                .step_by(2)
+                .map(|v| format!("{v:.0}"))
+                .collect();
+            println!("    spec {}", v.join(" "));
+        }
+    }
     q
 }
 
@@ -122,6 +134,16 @@ fn write_variants(dir: &str, out: &str) {
                 .unwrap();
         };
         png(&d2000, "d2000");
+        // 商品は鮮明なまま、背景だけをぼかした原寸（レビュー M1）
+        let alpha = image::open(Path::new(dir).join(format!("{name}.alpha.png")))
+            .unwrap()
+            .to_luma8();
+        let scale = img.width().max(img.height()) as f32 / 1000.0;
+        png(&background_blurred(&img, &alpha, 4.0 * scale), "bgblur4");
+        // 原寸の中央の切り出し（拡大縮小なし、レビュー H1）
+        for n in [2400u32, 1800, 1200] {
+            png(&crop_center(&img, n), &format!("crop{n}"));
+        }
         png(&resize_long(&img, 1000), "d1000");
         png(&imageops::blur(&d2000, 2.0), "blur1");
         png(&imageops::blur(&d2000, 4.0), "blur2");
@@ -150,8 +172,74 @@ fn write_variants(dir: &str, out: &str) {
     }
 }
 
+/// 中央を `n` 四方で切り出す（拡大縮小なし）。
+fn crop_center<P: image::Pixel + 'static>(
+    img: &image::ImageBuffer<P, Vec<P::Subpixel>>,
+    n: u32,
+) -> image::ImageBuffer<P, Vec<P::Subpixel>> {
+    let (w, h) = img.dimensions();
+    let n = n.min(w).min(h);
+    imageops::crop_imm(img, (w - n) / 2, (h - n) / 2, n, n).to_image()
+}
+
+/// 商品（正解アルファ）はそのまま、背景だけを `sigma` px でぼかして合成する。
+fn background_blurred(img: &RgbaImage, alpha: &GrayImage, sigma: f32) -> RgbaImage {
+    let soft = imageops::blur(img, sigma);
+    let mut out = soft.clone();
+    for (x, y, p) in out.enumerate_pixels_mut() {
+        let a = u32::from(alpha.get_pixel(x, y)[0]);
+        let s = img.get_pixel(x, y);
+        for c in 0..3 {
+            p[c] = ((u32::from(s[c]) * a + u32::from(p[c]) * (255 - a) + 127) / 255) as u8;
+        }
+    }
+    out
+}
+
+/// 切り出し・背景だけのボケ・切り出しの劣化版の表（レビュー H1 / M1）。
+fn extra(dir: &str) {
+    println!(
+        "| 版 | 寸法 | エッジ | edge_spread | edge_spread_px | blurred_share | effective_long_side | effective_ratio / high_band_db | jpeg_blocking | step | 警告 | ms | 区間（x 範囲:幅@1000） |"
+    );
+    println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+    for name in ["keyboard", "remote"] {
+        let img = image::open(Path::new(dir).join(format!("{name}.png")))
+            .unwrap()
+            .to_rgba8();
+        let alpha = image::open(Path::new(dir).join(format!("{name}.alpha.png")))
+            .unwrap()
+            .to_luma8();
+        for n in [2400u32, 1800, 1200] {
+            let c = crop_center(&img, n);
+            let a = crop_center(&alpha, n);
+            row(&format!("{name} 切り出し {n}"), &c, &a);
+            let sigma = n as f32 / 1000.0;
+            row(
+                &format!("{name} 切り出し {n} σ1"),
+                &imageops::blur(&c, sigma),
+                &a,
+            );
+            let small = imageops::resize(&c, n / 2, n / 2, FilterType::Lanczos3);
+            let up = imageops::resize(&small, n, n, FilterType::Lanczos3);
+            row(&format!("{name} 切り出し {n} 2x 拡大"), &up, &a);
+        }
+        let scale = img.width().max(img.height()) as f32 / 1000.0;
+        for s in [2.0f32, 4.0] {
+            row(
+                &format!("{name} 背景だけ σ{s}"),
+                &background_blurred(&img, &alpha, s * scale),
+                &alpha,
+            );
+        }
+    }
+}
+
 fn main() {
     let dir = std::env::args().nth(1).expect("ベンチのディレクトリを渡す");
+    if std::env::args().nth(2).as_deref() == Some("--extra") {
+        extra(&dir);
+        return;
+    }
     if dir == "--time" {
         // 同じ画像を 5 回測る（KIRI_STAGE_MS=1 で段ごとの時間が出る）
         let path = std::env::args().nth(2).expect("画像を渡す");
@@ -169,7 +257,7 @@ fn main() {
         return;
     }
     println!(
-        "| 版 | 寸法 | エッジ | edge_spread | edge_spread_px | blurred_share | effective_long_side | effective_ratio | jpeg_blocking | step | 警告 | ms | 区間（x 範囲:幅@1000） |"
+        "| 版 | 寸法 | エッジ | edge_spread | edge_spread_px | blurred_share | effective_long_side | effective_ratio / high_band_db | jpeg_blocking | step | 警告 | ms | 区間（x 範囲:幅@1000） |"
     );
     println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|");
     for name in ["keyboard", "remote"] {

@@ -91,8 +91,18 @@ pub fn run(args: &InfoArgs) -> Result<InfoReport> {
         Some(s) if s.confidence.is_high() => crate::quality::Area::Rect(s.bbox),
         _ => crate::quality::Area::Image,
     };
+    let product_known = matches!(area, crate::quality::Area::Rect(_));
     let quality = crate::quality::measure(&loaded.image, area);
-    warnings.extend(quality.warnings());
+    // **主体が分からないときはボケを言わない。** 画像全体には背景も入り、奥や手前の
+    // 背景がぼけているのは写真として普通である（実写リモコンを 1800px で切り出した
+    // 素材は、手前の不織布のボケだけで `blurred_share` 0.25 になった）。値は
+    // `quality` に返すので、判定は最終マスクで測る `cutout` に任せる
+    warnings.extend(
+        quality
+            .warnings()
+            .into_iter()
+            .filter(|w| product_known || w.code != WarningCode::SourceBlurry),
+    );
 
     Ok(InfoReport {
         schema_version: SCHEMA_VERSION,

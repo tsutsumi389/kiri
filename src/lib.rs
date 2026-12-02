@@ -12,6 +12,7 @@ pub mod compose;
 pub mod cutout;
 pub mod error;
 pub mod image_io;
+pub mod memory;
 pub mod preview;
 pub mod profile;
 pub mod quality;

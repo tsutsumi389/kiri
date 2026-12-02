@@ -35,6 +35,8 @@ mod large_alloc;
 static GLOBAL: large_alloc::LargeAlloc = large_alloc::LargeAlloc;
 
 fn main() -> ExitCode {
+    #[cfg(target_os = "macos")]
+    kiri::memory::set_trim(large_alloc::trim);
     let cli = parse();
     match dispatch(&cli) {
         Ok(code) => ExitCode::from(code as u8),

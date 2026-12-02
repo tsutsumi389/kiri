@@ -31,6 +31,19 @@
 //! 終わる CLI を前提にしているので、山を越えた後も最大までは抱えたまま
 //! 終了を待つ。長く常駐するプログラムに組み込むなら、ここを見直すこと。
 //!
+//! # 段の境目で棚を空ける（`trim`）
+//!
+//! 上の頭打ちは「生きている量と棚の和 ≦ 最大」でしかなく、最大を付けた段の
+//! 外では**緩い**。最大を付けるのは切り抜きの中ほどだが、書き出しの段は生きて
+//! いる量がずっと小さい。そこで棚が最大まで抱えていると、使われない塊が
+//! まるごと RSS に乗る。24.5MP では、棚を空けずに書き出すと 350 前後〜362MB と
+//! 376 前後〜382MB の二つの山に割れた（棚の塊を欠けさせる別の確保が入るかどうかで
+//! 決まる）。**書き出しの前と、画質の測定の前に棚を空ける**と、どちらの山にも
+//! ならず 335〜360MB 弱に揃う。
+//!
+//! `madvise` で棚の塊を「再利用可」に印して数え外にする手は効かない。macOS の
+//! `ru_maxrss` はその頁も数える（測った）。返すなら `munmap` しかない。
+//!
 //! # macOS に限る理由
 //!
 //! 測ったのが macOS だけだからである。Linux の glibc は 128KB〜32MB を超える
@@ -172,6 +185,15 @@ impl Pool {
         // 棚から生きている側へ移るだけで、和は変わらない。最大も動かさない
         self.live += len;
         Some(ptr)
+    }
+
+    /// 棚をすべて空け、塊を `release` へ積む。帳簿の `live`・`pending`・`high` は
+    /// 動かさない（棚から出るのは `cached` だけで、和は縮むだけである）
+    fn drain(&mut self, release: &mut Release) {
+        while self.len > 0 {
+            let (ptr, had) = self.remove(0);
+            release.push(ptr, had);
+        }
     }
 
     /// 上限。最大と、生きている量 + 待っている量の大きい方
@@ -333,6 +355,18 @@ fn extend(ptr: *mut u8, had: usize, want: usize) -> bool {
         unsafe { unmap(p.cast(), tail) };
     }
     false
+}
+
+/// 棚の塊をすべて OS へ返す。**生きている確保には触れない。**
+///
+/// 切り抜きは段ごとに作業域の大きさが違うので、棚にある塊は次の段では
+/// 使えないことが多い。使えないまま RSS に乗り続けるぶんを、段の境目で
+/// 手放すために呼ぶ（`kiri::memory::trim`）。手放した塊を次に取るときは
+/// まっさらなページから始まるが、壁時計は +0.7% にとどまった（`kiri::memory`）。
+pub fn trim() {
+    let mut release = Release::new();
+    lock().drain(&mut release);
+    release.run();
 }
 
 /// 大きな塊を棚へ戻す（棚が埋まっていれば OS へ返す）。
@@ -651,6 +685,54 @@ mod tests {
         assert_eq!(pool.take(3 * P, &mut exact), Some(0x20_0000));
         assert_eq!(exact.len, 0);
         assert!(holds(&pool));
+    }
+
+    /// 棚を空けても、生きている量・待っている量・最大の帳簿は動かない。
+    /// 動くのは棚の側（`cached` と並び）だけで、塊は古い順にそのまま返る
+    #[test]
+    fn draining_the_shelf_returns_every_block_and_leaves_the_rest_of_the_books() {
+        let mut pool = pool_with(16 * P, 10 * P);
+        pool.pending = P;
+        let mut release = Release::new();
+        pool.give(0x10_0000, 2 * P, &mut release);
+        pool.give(0x20_0000, 3 * P, &mut release);
+        assert_eq!((pool.live, pool.cached, release.len), (5 * P, 5 * P, 0));
+        pool.drain(&mut release);
+        assert_eq!(
+            &release.items[..release.len],
+            &[(0x10_0000, 2 * P), (0x20_0000, 3 * P)]
+        );
+        assert_eq!((pool.len, pool.cached), (0, 0));
+        assert_eq!((pool.live, pool.pending, pool.high), (5 * P, P, 16 * P));
+        assert!(holds(&pool));
+        // 空の棚を空けても何も起きない
+        let mut again = Release::new();
+        pool.drain(&mut again);
+        assert_eq!(again.len, 0);
+    }
+
+    /// 本物の写像で。空けたあとも生きている塊は読み書きでき、棚は空になる
+    #[test]
+    fn trim_keeps_live_blocks_intact() {
+        let a = LargeAlloc;
+        unsafe {
+            let l = Layout::from_size_align(3 * LARGE, 8).unwrap();
+            let live = a.alloc(l);
+            live.write_bytes(0x5a, l.size());
+            let gone = a.alloc(l);
+            a.dealloc(gone, l);
+            trim();
+            check_global();
+            assert!(
+                std::slice::from_raw_parts(live, l.size())
+                    .iter()
+                    .all(|&b| b == 0x5a),
+                "空けたら生きている塊が壊れた"
+            );
+            a.dealloc(live, l);
+            trim();
+            check_global();
+        }
     }
 
     #[test]

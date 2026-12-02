@@ -349,6 +349,7 @@ pub fn run(args: &CutoutArgs) -> Result<CutoutReport> {
     // エッジ（24.5MP で 1.5MB）が切り抜きの山に重なり、ピーク RSS が 2〜3MB 上がった
     // （`quality::Survey` の doc）。ここは切り抜いた後で、大きな確保は元の山の内側に
     // 収まる。色の正規化を当てた実行では、正した後の画素で測る
+    crate::memory::trim();
     let mut quality =
         crate::quality::measure(&loaded.image, crate::quality::Area::Mask(&result.mask));
     // 結果は書き出しまで生きる。エッジごとの集計は区間へ束ねて手放す
@@ -510,6 +511,7 @@ pub fn run(args: &CutoutArgs) -> Result<CutoutReport> {
             final_image.dimensions(),
         ));
     }
+    crate::memory::trim();
     let (mut output_reports, save_warnings) =
         output::write_images(final_image, &loaded, &args.out, &output_plan, &reserved)?;
     warnings.extend(save_warnings);

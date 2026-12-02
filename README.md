@@ -19,7 +19,8 @@ AIエージェントから使われることを前提とした、EC商品画像�
 - **設定の探索を kiri に任せられる** — `--optimize` は `info` → `cutout` → 調整という 3 手のループを 1 コマンドへ畳む。[探索を kiri に任せる](docs/commands/05-4-guidance.md#探索を-kiri-に任せる--optimize)を参照
 - **迷ったら `--auto`** — 既定で切り、警告が出たときだけ探索（`--optimize`）と境界の解き直し（`--edge-repair auto`）へ昇格する。きれいに切れる画像では何も足さず、成果物は 1 バイトも変わらない。[警告が出たときだけ任せる](docs/commands/05-4-guidance.md#警告が出たときだけ任せる--auto)を参照
 - **仕上げまで 1 本で** — キャンバス配置、[落ち影の合成](docs/commands/05-5-finishing.md#落ち影を合成する)（`--shadow synth`）、[反射の合成](docs/commands/05-5-finishing.md#反射を合成する)（`--reflect on`）、回転、Web配信形式への変換
-- **結果を自分で採点する** — `mask` が返す 7 項目（前景比率・ハロー・境界の色差・遷移幅・輪郭の粗さ・縁の汚染・外周接触）と、機械可読な 34 の警告。縁と輪郭の警告は[悪い区間の座標](docs/commands/05-6-verify.md#警告は場所も言うdataregions)も返し、`--bbox --normalized` へそのまま渡せる。`--edge-repair auto` はその区間だけ[境界を解き直す](docs/commands/05-3-boundary.md#悪い区間だけ解き直す--edge-repair)
+- **結果を自分で採点する** — `mask` が返す 7 項目（前景比率・ハロー・境界の色差・遷移幅・輪郭の粗さ・縁の汚染・外周接触）と、機械可読な 54 の警告。縁と輪郭の警告は[悪い区間の座標](docs/commands/05-6-verify.md#警告は場所も言うdataregions)も返し、`--bbox --normalized` へそのまま渡せる。`--edge-repair auto` はその区間だけ[境界を解き直す](docs/commands/05-3-boundary.md#悪い区間だけ解き直す--edge-repair)
+- **素材の出来も測る** — 切り方とは別に、素材そのもののピンボケ（商品の領域のエッジの立ち上がり幅）・拡大済みの素材（スペクトルから推した実効解像度）・JPEG のブロックを `quality` として返し、悪ければ場所と次の一手つきで警告する（[素材の出来を測る](docs/commands/05-6-verify.md#素材の出来を測るquality)）。kiri は直さない——撮り直しや元ファイルの取り寄せは kiri の外の手である
 - **AIエージェント向けの構造化I/O** — `--json` で結果を返し、stdout はJSONのみ、ログは stderr に分離
 - **契約を自分で配る** — `kiri schema` がオプションと警告・エラー code の一覧を返す。README を読ませなくてよい
 - **書かずに試せる** — `--dry-run` は成果物を 1 バイトも変えずに、書いたときと同じ結果を返す
@@ -50,7 +51,7 @@ $ kiri cutout product.jpg -o out.jpg --profile amazon --fail-on default
 **エージェントから使うなら、まず `kiri schema --summary --json` を読ませる。**
 使うコマンドが決まったら `kiri schema cutout --brief --json` のようにその分だけ引く。
 オプションと警告・エラー code の一覧はそれが返すので、この README を文脈へ載せる
-必要はない（全体は 220KB あり、[絞り方](docs/commands/01-schema.md#必要な分だけ引く)を参照）。
+必要はない（全体は 287KB あり、[絞り方](docs/commands/01-schema.md#必要な分だけ引く)を参照）。
 
 ### Claude Code から使う
 

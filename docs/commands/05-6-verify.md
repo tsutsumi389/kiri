@@ -340,6 +340,94 @@ sRGB のまま比べると**ガンマぶんだけ暗い側へ偏る**（黒い�
 直す手が効く相手ではない。**ただし粒と穴は出力に残る欠陥であって、無視してよい
 という意味ではない**——いまの kiri にそれを消すノブが無い、というだけである。
 
+## 素材の出来を測る（`quality`）
+
+`mask` の 7 項目は**切り方**を採点する。素材が最初からぼけている・拡大されている・
+JPEG で潰れていることは、どれほどきれいに切れても成果物に残る。`cutout` と `info` は
+素材そのものの出来を `quality` として返し、悪ければ警告を出す。**kiri は直さない**
+——直す手（撮り直し、元ファイル）は kiri の外にあるので、警告は「どこが・どれだけ
+悪いか」と次の一手だけを言う。
+
+```json
+"quality": {
+  "measured_on": "mask",
+  "edge_count": 21592,
+  "edge_spread": 0.8595,
+  "edge_spread_px": 4.9092,
+  "blurred_share": 0.0098,
+  "effective_long_side": 2979,
+  "effective_ratio": 0.5216,
+  "jpeg_blocking": 1.5559,
+  "jpeg_blocking_step": 0.9504,
+  "output_scale": 0.8662
+}
+```
+
+| 項目 | 何か | 警告 |
+|---|---|---|
+| `edge_spread` / `edge_spread_px` | 商品の輪郭と内部の強いエッジ（段差が輝度 40 以上）の 10–90% の立ち上がり幅の中位値。長辺 1000px 換算と素材の px | — |
+| `blurred_share` | 商品の領域を長辺 1000px 換算で 64px の格子に切り、ぼけているセルの割合 | `SOURCE_BLURRY`（0.25 を超える） |
+| `effective_long_side` / `effective_ratio` | 原寸のタイルのスペクトルが低域から 25dB 落ちる周波数から推した、中身の細かさの長辺とその比 | `SOURCE_LOW_EFFECTIVE_RESOLUTION`（比 < 0.75 かつ長辺 < 1500） |
+| `jpeg_blocking` / `jpeg_blocking_step` | 平らな所での 8x8 格子の境の段差と中の段差の比と差 | `SOURCE_JPEG_BLOCKING`（比 > 1.75 かつ差 ≥ 1.0） |
+| `output_scale` | キャンバスへ置いた中身の、実効解像度に対する倍率（キャンバスを使ったときだけ） | `OUTPUT_UPSCALED`（> 1.5 で、`canvas.scale` ≤ 1） |
+
+- **商品の領域は `cutout` では最終マスクの前景**（`mask.*` と同じマスク）、`info` では
+  主体の矩形（`subject.confidence` が `high` のとき）か画像全体である（`measured_on`）。
+  背景の織り目は鮮明なエッジに見えるので、混ぜるとぼけた商品を鮮明と言う。`info` の
+  判定は近似で、**決めるのは `cutout` のほう**である
+- **ボケは「エッジがあればその鋭さ」で測る。** 分散や勾配の強さは、模様の無い商品
+  （白いマグ）で鮮明でも小さい。エッジが足りなければ値は null で、警告も出さない
+  ——**未測定を合格と混ぜない**
+- **縮めただけの鮮明な素材をぼけと呼ばない。** 幅は長辺 1000px 換算で判定するが、
+  素材の画素で見ても広い（測った面で 2.5px を超える）エッジだけを数える
+- **ボケと拡大は 2 度言わない。** ぼけた素材は実効解像度も低く出るので、
+  `SOURCE_BLURRY` が出たら `SOURCE_LOW_EFFECTIVE_RESOLUTION` と `OUTPUT_UPSCALED` は
+  出さない（直す手が違う）
+- **スマートフォンの写真は画素数より中身が粗い**（24.5MP の実写で `effective_ratio`
+  0.52）。比だけでは拡大済みの素材と区別できないので、実効の長辺が 1500 以上
+  残っていれば警告しない
+- **`--fail-on default` には入らない。** `default` は `--optimize` と同じ「この切り抜きは
+  納品してよいか」の集合で、素材の出来は切り方では動かない。見たいときは
+  `--fail-on 'default,blurred_share>0.25'` のように明示する（キャンバスを使わない
+  実行の `output_scale` は無いので `unmeasurable` になる）
+- `kiri lint` も同じ測り方で警告だけを足す。**`passed` は変えない**（[kiri lint](07-lint.md)）
+
+**`SOURCE_BLURRY` は場所も言う。** 部分的なボケ（被写界深度）が最も普通なので、
+`data.regions` が[縁の警告と同じ規約](#警告は場所も言うdataregions)で、ぼけている
+セルを束ねた区間を悪い順に最大 5 個返す。区間ごとに `score`（区間の中でぼけている
+エッジの割合）と、撮り直しの判断に要る `edge_spread`（長辺 1000px 換算）・
+`edge_spread_px`（素材の px）を持つ。
+
+```json
+{
+  "code": "SOURCE_BLURRY",
+  "message": "商品の 34% がぼけています（エッジの立ち上がり幅の中位値 0.79px、長辺 1000px 換算）。最も悪い区間では立ち上がり幅が 11.9px（長辺 1000px 換算、素材で 23.9px）",
+  "hint": "ピントを商品に合わせて撮り直すか、加工前の元ファイルを使ってください",
+  "data": {
+    "blurred_share": 0.3366,
+    "edge_spread": 0.7902,
+    "edge_spread_px": 1.5803,
+    "regions": [
+      {"bbox": [446, 1099, 488, 1140], "normalized_bbox": [0.2973, 0.5495, 0.326, 0.5705],
+       "score": 1.0, "edge_spread": 11.9304, "edge_spread_px": 23.8608}
+    ],
+    "share_threshold": 0.25,
+    "width_threshold": 2.0
+  }
+}
+```
+
+（実写キーボードを 2000px に縮め、左半分だけ σ4 でぼかした素材の `cutout`。区間は
+4 個が左半分にあり、5 個目は右半分の下端の細い帯（y 0.96〜0.97）——ぼかしていない側の
+輪郭の下の縁で、もとから柔らかいエッジ（影の縁と見られる。未確認）を拾っている。
+全体の中位値 0.79 は鮮明な右半分に引かれて小さいままで、
+`blurred_share` と区間だけが部分的なボケを言う。**`score` が同じ区間は上・左から
+並ぶ**——幅の大小は区間ごとの `edge_spread` で比べる）
+
+**柔らかいのが正しい素材**（ぬいぐるみ、布の毛羽）でも出ることがある。remedy は
+「区間を目で見て採否を決める」と言う。測定・しきい値の根拠・限界は
+[Phase 38](../phases/19-phase-38.md) にある。
+
 ## warnings は機械可読である
 
 警告はエラーと同じ形をしている。**日本語の散文を文字列マッチさせる必要は無い。**
@@ -501,10 +589,13 @@ $ echo $?
   **唯一意味のある向きがどちらか読めなくなる**——「接していないことを咎める」
   指定を欲しがる利用者はいない。`>` が「触れたら不合格」と読めるのと同じ
   素直さを真偽の指標にも与える
-- 指標の名前は**結果 JSON の `mask.*` のキーそのまま**である
+- 指標の名前は**結果 JSON の `mask.*` と `quality.*` のキーそのまま**である
   （`foreground_ratio` / `separability` / `halo_ratio` / `edge_width` /
-  `contour_roughness` / `rim_contamination` / `touches_edge`）。短縮形は無い
-  ——JSON から読んだ語をそのまま書けることのほうが、打鍵の短さより重い
+  `contour_roughness` / `rim_contamination` / `touches_edge` と、素材の出来の
+  `edge_spread` / `edge_spread_px` / `blurred_share` / `effective_long_side` /
+  `effective_ratio` / `jpeg_blocking` / `jpeg_blocking_step` / `output_scale`）。
+  短縮形は無い——JSON から読んだ語をそのまま書けることのほうが、打鍵の短さより重い。
+  **`quality.*` は `default` に入らない**（[素材の出来を測る](#素材の出来を測るquality)）
 - `default` は他と混ぜられる。同じ指標が `default` と明示の両方に現れたら
   **明示が勝つ**（`--tolerance` を明示すると探索の軸から外れるのと同じ規約）。
   **勝つのは指標ごとである**——`--fail-on 'default,foreground_ratio>0.9'` は

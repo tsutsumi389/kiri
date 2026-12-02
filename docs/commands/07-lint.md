@@ -172,6 +172,22 @@ $ kiri lint product_amazon.jpg --profile amazon --json
 （[exit code](../../README.md#exit-code)）。引数の誤り（`--profile` の綴り違いや指定漏れ）は
 exit 2、読めない・辿れないファイルは exit 3 である。
 
+## 素材の出来は警告だけ
+
+画素を読める形式（JPEG / PNG / WebP）では、完成品の出来も `cutout` と同じ測り方で
+測り、`SOURCE_BLURRY` / `SOURCE_LOW_EFFECTIVE_RESOLUTION` / `SOURCE_JPEG_BLOCKING` を
+`warnings[]` に足す（[素材の出来を測る](05-6-verify.md#素材の出来を測るquality)）。
+商品の領域はアルファがあればアルファ、無ければ画像全体である（キャンバスの下地は
+平らなのでエッジを持たない）。
+
+**`checks[]` にも `passed` にも入れない。** 規格の合否と素材の出来は別物で、ぼけた
+写真もモール規格は満たしうる。exit 5 は規格に触れたときだけである。`quality`
+オブジェクトも返さない——数値は警告の `data` にある。
+
+**kiri 自身が書いた JPEG も測る。** `SOURCE_JPEG_BLOCKING` が完成品に出たら、それを
+書いたときの `--quality` を上げるか、出力先を `.png` / `.webp` にして書き直す
+（remedy がそう言う）。
+
 ## AVIF は画素まで見られない
 
 kiri は AVIF をデコードできない（dav1d は C のライブラリで、依存ゼロを崩す）。

@@ -63,14 +63,14 @@ $ kiri schema --json
 
 ## 必要な分だけ引く
 
-**全体は 220KB ある。** エージェントの文脈に載せると数万トークンを占め、そのうち
-`cutout` の 61 オプションの長い説明と、`fields[]` の注記が大半である。呼ぶ前に
+**全体は 287KB ある。** エージェントの文脈に載せると数万トークンを占め、そのうち
+`cutout` の 63 オプションの長い説明と、`fields[]` の注記が大半である。呼ぶ前に
 要るのは使うコマンドの分だけなので、3 段階で引けるようにしてある。
 
 ```
-$ kiri schema --summary --json        # 入口（約 4KB）。コマンド名と説明・exit code・規格
-$ kiri schema cutout --brief --json   # 1 コマンド分の綴り・既定値・候補・しきい値（約 66KB）
-$ kiri schema cutout --json           # 同じく長い説明つき（約 144KB）
+$ kiri schema --summary --json        # 入口（約 5KB）。コマンド名と説明・exit code・規格
+$ kiri schema cutout --brief --json   # 1 コマンド分の綴り・既定値・候補・しきい値（約 86KB）
+$ kiri schema cutout --json           # 同じく長い説明つき（約 184KB）
 ```
 
 | 指定 | `commands[]` | `fields[]` | `errors[]` / `warnings[]` | `lint_checks[]` / `compose_spec` |

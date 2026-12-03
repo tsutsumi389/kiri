@@ -11185,6 +11185,26 @@ fn every_published_field_exists_in_the_result() {
         );
         json_stdout(&out)
     };
+    // **`set.match_color` と項目ごとの `match_color` も、書いた batch にしか
+    // 現れない。** `results[]` の先頭（`pick` が見る項目）は色の基準になる
+    let coloured = {
+        let spec = dir.path().join("colour.json");
+        std::fs::write(
+            &spec,
+            r#"{"set":{"match_color":"measure"},
+                 "defaults":{"format":"png"},
+                 "items":[{"input":"product.jpg","output":"out/a.png"},
+                          {"input":"product.jpg","output":"out/b.png"}]}"#,
+        )
+        .unwrap();
+        let out = run_batch(&spec, &["--dry-run"]);
+        assert!(
+            out.status.success(),
+            "batch: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        json_stdout(&out)
+    };
     // **compose は spec を受けるので、専用の実行が要る。**
     //
     // **文字のレイヤを入れない。** 字体はシステムに依るので、ここへ混ぜると
@@ -11326,6 +11346,7 @@ fn every_published_field_exists_in_the_result() {
                 "compose" if wants_text => displayed.as_ref().unwrap(),
                 "compose" if path.starts_with("free_regions") => &freed,
                 "compose" => &composed,
+                "batch" if path.contains("match_color") => &coloured,
                 "batch" => &batched,
                 "rotate" => &turned,
                 "convert" => &converted,
@@ -13577,11 +13598,15 @@ fn metric_value<'a>(v: &'a Value, metric: &str) -> &'a Value {
     }
 }
 
-/// 値が `quality.*` にある指標か。
+/// 値が `mask.*` の外にある指標か。素材の出来（`quality.*`）と、batch の `set` の中で
+/// しか測れないセットの色差（`match_color_delta_e`）がそうである。**単発の cutout では
+/// 測れないことがある**ので、`mask.*` を総当たりする検査はこれらを別に扱う
+/// （色差の両側は `tests/match_color.rs` が batch で確かめる）。
 fn metric_is_quality(metric: &str) -> bool {
-    kiri::compliance::Metric::ALL
-        .into_iter()
-        .any(|m| m.as_str() == metric && m.is_quality())
+    metric == "match_color_delta_e"
+        || kiri::compliance::Metric::ALL
+            .into_iter()
+            .any(|m| m.as_str() == metric && m.is_quality())
 }
 
 /// `compliance.checks[]` から 1 つの指標の判定を引く。
@@ -13938,6 +13963,16 @@ fn the_fail_on_metrics_are_exactly_the_published_mask_fields() {
         })
         .filter(|p| p != "measured_on" && p != "edge_count")
         .collect();
+    // **セットの色差だけは `mask.*` でも `quality.*` でもない。** batch の項目の
+    // `match_color.delta_e_after` を読む指標で、葉の名前（`delta_e_after`）では
+    // 何の色差か分からないので、ブロックの名前を冠した綴りにしてある
+    assert!(
+        fields_of(&schema_json())
+            .iter()
+            .any(|f| f["path"] == "results[].result.match_color.delta_e_after"),
+        "match_color_delta_e が読む項目が fields に無い"
+    );
+    published.push("match_color_delta_e".to_string());
     let mut ours: Vec<String> = kiri::compliance::FAIL_ON_METRICS
         .into_iter()
         .map(str::to_string)

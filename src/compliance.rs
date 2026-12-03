@@ -56,6 +56,9 @@ pub enum Metric {
     JpegBlockingStep,
     HighBandDb,
     OutputScale,
+    /// セットの基準との色差（`results[].result.match_color.delta_e_after`、Phase 39）。
+    /// `set.match_color` を書いた batch の項目にしか値が無い。**`default` には入らない**
+    MatchColorDeltaE,
 }
 
 impl Metric {
@@ -63,7 +66,7 @@ impl Metric {
     ///
     /// 指定の順や `HashMap` の順に依存させない。同じ入力を 2 回走らせて
     /// `checks[]` の並びが変わると、差分で結果を見張れなくなる。
-    pub const ALL: [Metric; 16] = [
+    pub const ALL: [Metric; 17] = [
         Metric::ForegroundRatio,
         Metric::Separability,
         Metric::HaloRatio,
@@ -80,6 +83,7 @@ impl Metric {
         Metric::JpegBlockingStep,
         Metric::HighBandDb,
         Metric::OutputScale,
+        Metric::MatchColorDeltaE,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -100,6 +104,7 @@ impl Metric {
             Metric::JpegBlockingStep => "jpeg_blocking_step",
             Metric::HighBandDb => "high_band_db",
             Metric::OutputScale => "output_scale",
+            Metric::MatchColorDeltaE => "match_color_delta_e",
         }
     }
 
@@ -181,7 +186,8 @@ impl Metric {
             | Metric::EffectiveLongSide
             | Metric::JpegBlocking
             | Metric::JpegBlockingStep
-            | Metric::OutputScale => (0.0, None),
+            | Metric::OutputScale
+            | Metric::MatchColorDeltaE => (0.0, None),
             // 低域に対する dB なので 0 以下（負が普通）
             Metric::HighBandDb => (f64::NEG_INFINITY, Some(0.0)),
             // 真偽の指標はしきい値を取らない（`parse_rule` が先に分岐するので
@@ -235,6 +241,11 @@ impl Metric {
             | Metric::JpegBlockingStep
             | Metric::HighBandDb
             | Metric::OutputScale => &[],
+            // **セットの色も既定では見ない。** `set.match_color` を書いた batch の
+            // 項目にしか値が無く、`default` に入れると単発の cutout がすべて
+            // 「測れなかった」で落ち始める。見たいときは
+            // `match_color_delta_e>2` のように明示する
+            Metric::MatchColorDeltaE => &[],
         }
     }
 
@@ -261,6 +272,7 @@ impl Metric {
                 Some(WarningCode::SourceJpegBlocking)
             }
             (Metric::OutputScale, true) => Some(WarningCode::OutputUpscaled),
+            (Metric::MatchColorDeltaE, true) => Some(WarningCode::SetColorMismatch),
             _ => None,
         }
     }
@@ -278,7 +290,16 @@ impl Metric {
     /// ここが返す同じ数を使う。
     ///
     /// 真偽の指標では `None` を返すが、`is_flag` で先に分岐しているので読まれない。
-    fn number(self, mask: &MaskReport, quality: Option<&QualityReport>) -> Option<f64> {
+    ///
+    /// `match_color_delta_e` だけは `mask.*` でも `quality.*` でもなく、batch の
+    /// 項目の `match_color.delta_e_after`（基準との色差。書き出す画素で測った値）を
+    /// 読む。`set.match_color` を書いていない実行では測れていない。
+    fn number(
+        self,
+        mask: &MaskReport,
+        quality: Option<&QualityReport>,
+        match_color: Option<f64>,
+    ) -> Option<f64> {
         let q = |f: fn(&QualityReport) -> Option<f64>| quality.and_then(f);
         match self {
             Metric::ForegroundRatio => Some(mask.foreground_ratio),
@@ -297,6 +318,7 @@ impl Metric {
             Metric::JpegBlockingStep => q(|r| r.jpeg_blocking_step),
             Metric::HighBandDb => q(|r| r.high_band_db),
             Metric::OutputScale => q(|r| r.output_scale),
+            Metric::MatchColorDeltaE => match_color,
         }
     }
 
@@ -483,6 +505,18 @@ impl FailOn {
         quality: Option<&QualityReport>,
         warnings: &[Warning],
     ) -> ComplianceReport {
+        self.evaluate_in_set(mask, quality, None, warnings)
+    }
+
+    /// セットの色合わせの結果（基準との色差）も読む版。`match_color` が None なら
+    /// `match_color_delta_e` は測れなかった（`unmeasurable`）と名乗る。
+    pub fn evaluate_in_set(
+        &self,
+        mask: &MaskReport,
+        quality: Option<&QualityReport>,
+        match_color: Option<f64>,
+        warnings: &[Warning],
+    ) -> ComplianceReport {
         let fired: Vec<WarningCode> = warnings.iter().map(|w| w.code).collect();
         let mut checks = Vec::new();
         for metric in Metric::ALL {
@@ -490,10 +524,17 @@ impl FailOn {
                 // **明示が `default` に勝つ。** 利用者が書いた値のほうが強い
                 // という `--optimize` の `OptimizeFixed` と同じ規約で、同じ指標を
                 // 2 通りに測って 2 つの答えを持たせない
-                Some(rule) => checks.push(explicit_check(*rule, mask, quality)),
+                Some(rule) => checks.push(explicit_check(*rule, mask, quality, match_color)),
                 None if self.default => {
                     for &code in metric.default_codes() {
-                        checks.push(default_check(metric, code, mask, quality, &fired));
+                        checks.push(default_check(
+                            metric,
+                            code,
+                            mask,
+                            quality,
+                            match_color,
+                            &fired,
+                        ));
                     }
                 }
                 None => {}
@@ -667,6 +708,7 @@ fn explicit_check(
     rule: Rule,
     mask: &MaskReport,
     quality: Option<&QualityReport>,
+    match_color: Option<f64>,
 ) -> ComplianceCheck {
     match rule {
         Rule::Number {
@@ -674,7 +716,7 @@ fn explicit_check(
             operator,
             threshold,
         } => {
-            let actual = metric.number(mask, quality);
+            let actual = metric.number(mask, quality, match_color);
             let status = match actual {
                 // 測れなかった。**`operator` と `threshold` は残す**——
                 // 利用者が何を頼んだかは、測れたかどうかに関わらず事実である
@@ -720,10 +762,11 @@ fn default_check(
     code: WarningCode,
     mask: &MaskReport,
     quality: Option<&QualityReport>,
+    match_color: Option<f64>,
     fired: &[WarningCode],
 ) -> ComplianceCheck {
     let (operator, threshold) = fixed_threshold(code);
-    let number_value = metric.number(mask, quality);
+    let number_value = metric.number(mask, quality, match_color);
     let status = if !metric.is_flag() && number_value.is_none() {
         UNMEASURABLE
     } else if fired.contains(&code) {
@@ -803,6 +846,38 @@ mod tests {
         }
     }
 
+    /// セットの色差は、渡されたときだけ測れる。渡されなければ合格にしない。
+    #[test]
+    fn the_set_colour_difference_is_gated_only_when_it_was_measured() {
+        let f = FailOn::parse("match_color_delta_e>2").unwrap();
+        let check = |value: Option<f64>| {
+            let report = f.evaluate_in_set(&mask(), None, value, &[]);
+            (
+                report.passed,
+                report.checks[0].status,
+                report.checks[0].code,
+            )
+        };
+        assert_eq!(
+            check(Some(1.9)),
+            (true, PASS, Some(WarningCode::SetColorMismatch))
+        );
+        assert_eq!(
+            check(Some(2.1)),
+            (false, FAIL, Some(WarningCode::SetColorMismatch))
+        );
+        assert_eq!(check(None).1, UNMEASURABLE);
+        assert!(!check(None).0);
+        // `default` には入らない（単発の cutout を落とし始めない）
+        let default = FailOn::parse("default").unwrap().evaluate(&mask(), &[]);
+        assert!(
+            default
+                .checks
+                .iter()
+                .all(|c| c.name != "match_color_delta_e")
+        );
+    }
+
     #[test]
     fn the_metric_names_are_the_mask_keys_verbatim() {
         assert_eq!(
@@ -824,6 +899,7 @@ mod tests {
                 "jpeg_blocking_step",
                 "high_band_db",
                 "output_scale",
+                "match_color_delta_e",
             ]
         );
     }

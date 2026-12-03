@@ -508,6 +508,9 @@ JPEG で潰れていることは、どれほどきれいに切れても成果物
 | `ROTATE_AUTO_SKIPPED` | `--rotate auto` を適用しなかった（0 度のまま）。`data.reason` が `no_subject` / `low_confidence` / `not_measurable` / `not_rectangular` のどれかを言う |
 | `SET_SCALE_CLAMPED` | `batch` の `set` が求めた占有率が 1.0 を超えたので 1.0 で止めた（その点だけ目標の高さに届いていない）。不足分は `data.height_shortfall` |
 | `SET_NOT_MEASURED` | `batch` の `set` が 1 点も代表寸法を測れなかったので揃えていない（各項目は自分で解決した `fill_ratio` のまま） |
+| `SET_COLOR_MISMATCH` | `batch` の `set.match_color` で測った商品の色が、基準の項目から離れている（ΔE76 が 2.0 を超える。`data.delta_e`）。`measure` の項目と、`apply` でも寄せなかった項目に出る |
+| `MATCH_COLOR_SKIPPED` | `set.match_color: apply` を頼まれたが、この項目は基準へ寄せなかった。`data.reason` が `gain_out_of_range` / `background_disagrees` / `background_unusable` / `poor_fit` / `would_clip` / `no_material` のどれかを言う |
+| `SET_COLOR_NOT_MEASURED` | `set.match_color` の基準の項目を測れなかったので、色を測っても揃えてもいない（`data.reason` が `failed` / `no_material`） |
 | `WHITE_BALANCE_SKIPPED` | 背景が中性でないため白点を当てなかった。`data.reason` が `not_neutral` / `no_material` / `gain_out_of_range` / `would_clip` のどれかを言う |
 | `EXPOSURE_SKIPPED` | 背景の水準から露出を正せなかった。`data.reason` が `not_light` / `no_material` / `gain_out_of_range` / `would_clip` のどれかを言う |
 | `TEXT_OVERFLOW` | `compose` の文字が `rect` に収まらなかった。**縮めても折り返してもいない**（`data.text_overflow` が px で不足を言う） |
@@ -611,6 +614,9 @@ $ echo $?
   `contour_roughness` / `rim_contamination` / `touches_edge` と、素材の出来の
   `edge_spread` / `edge_spread_px` / `blurred_share` / `effective_long_side` /
   `effective_ratio` / `jpeg_blocking` / `jpeg_blocking_step` / `high_band_db` / `output_scale`）。
+  例外は `match_color_delta_e` の 1 つで、`batch` の項目の `match_color.delta_e_after`
+  （[セットの基準との色差](06-batch.md#セット内で色と露出を揃えるsetmatch_color)）を読む。
+  `set.match_color` を書いていない実行では `unmeasurable` になる。
   短縮形は無い——JSON から読んだ語をそのまま書けることのほうが、打鍵の短さより重い。
   **`quality.*` は `default` に入らない**（[素材の出来を測る](#素材の出来を測るquality)）
 - `default` は他と混ぜられる。同じ指標が `default` と明示の両方に現れたら

@@ -225,6 +225,15 @@ warning_catalog! {
     OutputUpscaled = "OUTPUT_UPSCALED"
         => "キャンバス配置で、拡大済みの素材（SOURCE_LOW_EFFECTIVE_RESOLUTION と同じ条件）の中身を実効解像度より大きく引き伸ばした（画素の倍率は 1 以下で CANVAS_UPSCALED は出ていない）。data.output_scale が中身の倍率",
         remedy: Some("--canvas を小さくするか --fill-ratio を下げて、data.output_scale が 1 以下になる大きさにする。--profile の canvas は商品の画素の長辺で段を選ぶので、拡大済みの素材では --canvas を明示する。大きさを変えられなければ、実効解像度の高い素材を使う"),
+    SetColorMismatch = "SET_COLOR_MISMATCH"
+        => "batch の set.match_color で測った商品の色が、基準の項目から離れている（data.delta_e が基準との ΔE76、data.reference が基準の input）。measure の項目と、apply でも寄せなかった項目に出る",
+        remedy: Some("set.match_color が measure なら apply にする。apply でも残るなら、同じ項目の MATCH_COLOR_SKIPPED の data.reason に従う。色違いの別商品ならセット（spec）を分ける"),
+    MatchColorSkipped = "MATCH_COLOR_SKIPPED"
+        => "set.match_color: apply を頼まれたが、この項目は基準へ寄せなかった。data.reason が gain_out_of_range / background_disagrees / background_unusable / poor_fit / would_clip / no_material のどれかを言う",
+        remedy: Some("gain_out_of_range / background_disagrees / poor_fit は、色違いの別商品か、見えている面や照明が違う写真。別商品ならセット（spec）を分け、同じ商品なら set.color_reference で基準を選び直すか撮り直す（背景が白い紙なら --white-balance auto / --exposure auto が背景を物差しに 1 枚ずつ正す）。background_unusable は背景が白く飛んでいて撮影条件の違いを裏づけられない——飛ばさずに撮った素材を使う。would_clip は set.color_reference で基準を選び直す"),
+    SetColorNotMeasured = "SET_COLOR_NOT_MEASURED"
+        => "batch の set.match_color の基準の項目を測れなかったので、色を測っても揃えてもいない（data.reference が基準の input、data.reason が failed / no_material）",
+        remedy: Some("results[] で基準の項目のエラーを直すか、set.color_reference で別の項目を基準にする"),
 }
 
 impl Serialize for WarningCode {

@@ -535,6 +535,68 @@ pub struct ColorReport {
     pub clipped_ratio: f64,
 }
 
+/// セットの色合わせで、この項目に起きたこと。**`set.match_color` を書いた batch の
+/// 項目にだけ出る。**
+///
+/// 数はすべて公開する桁に丸めてある（ΔE は小数第 2 位、ゲインと割合は第 4 位）。
+#[derive(Debug, Serialize)]
+pub struct MatchColorReport {
+    /// この項目の役（`reference` / `item`）
+    pub role: &'static str,
+    /// 基準の項目の `input`
+    pub reference: String,
+    /// `reference`（基準そのもの） / `applied`（基準へ寄せた） / `no_change`（差が
+    /// 小さく直すものが無い） / `skipped`（寄せなかった。理由は `reason`） /
+    /// `measured`（`measure` なので測っただけ） / `not_measured`（商品の標本が足りない）
+    pub status: &'static str,
+    /// `skipped` の理由。`MATCH_COLOR_SKIPPED` の `data.reason` と同じ語。
+    /// 見送っていなければ null
+    pub reason: Option<&'static str>,
+    /// 基準との色差（商品の平均色どうしの ΔE76）。当てる前。測れなければ null
+    pub delta_e_before: Option<f64>,
+    /// 同じ色差の、書き出す画素で測り直した値。当てていなければ `delta_e_before` と同じ
+    pub delta_e_after: Option<f64>,
+    /// 実際に掛けたゲイン（線形、RGB の順）。当てなかったなら (1,1,1)
+    pub gain: [f64; 3],
+    /// 実際に動かした露出（段）。当てなかったなら 0
+    pub exposure_stops: f64,
+    /// 基準へ寄せるのに要ると見積もった量。**当てたかどうかに関わらず出る**
+    /// （基準と、測れなかった項目では null）
+    pub estimate: Option<MatchColorEstimate>,
+    /// 当てたことで新たに白へ飽和した商品の画素の割合
+    pub clipped_ratio: f64,
+    /// 商品の中まで不透明な画素のうち、元から白へ飛んでいた割合。測れなければ null
+    pub source_clipped_ratio: Option<f64>,
+    /// 商品の画素が、読み込んだ画像から出力までにどれだけ動いたか。
+    /// 切り抜き（despill など）と色合わせの両方を含む
+    pub shift: Option<ColorShiftReport>,
+}
+
+/// 基準へ寄せるのに要ると見積もった量と、当ててよいかの判断の材料。
+#[derive(Debug, Serialize)]
+pub struct MatchColorEstimate {
+    /// 見積もったゲイン（線形、RGB の順）
+    pub gain: [f64; 3],
+    /// ゲインが商品の輝度を動かす量（段）
+    pub exposure_stops: f64,
+    /// 色かぶりの強さ（チャンネルのゲインの最大 / 最小）
+    pub cast: f64,
+    /// 明るさの順位の帯ごとの色差（ΔE76）の平均。当てる前
+    pub residual_before: f64,
+    /// 同じ数の、ゲインを当てた後の見込み（対角ゲインで説明できない分）
+    pub residual: f64,
+    /// 商品のゲインと背景のゲインの食い違い（log2）。背景が飛んでいて使えなければ null
+    pub background_disagreement: Option<f64>,
+}
+
+/// 商品の中まで不透明な画素の、画素ごとの ΔE76。
+#[derive(Debug, Serialize)]
+pub struct ColorShiftReport {
+    pub mean: f64,
+    pub p95: f64,
+    pub max: f64,
+}
+
 #[derive(Debug, Serialize)]
 pub struct ProcessReport {
     /// 契約の版。`SCHEMA_VERSION` を参照
@@ -1052,6 +1114,10 @@ pub struct CutoutReport {
     /// のは要求した実行だけなので、置き場所としてそこで足りる
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<ColorReport>,
+    /// セットの色合わせ。**`set.match_color` を書いた batch の項目にだけ出る**
+    /// （書かない実行ではキーごと現れない）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub match_color: Option<MatchColorReport>,
     /// `--rotate` で回したときだけ出る。既定（0 度）ではキーごと無い。
     /// **`mask` / `background` / `subject` の座標は回す前のもの**で、
     /// ここに出る角度はそれらを測った後に掛かった変換である
@@ -1144,6 +1210,18 @@ pub struct BatchReport {
 /// **セットの構成を変えない限り動かない。**
 #[derive(Debug, Serialize)]
 pub struct SetReport {
+    /// 大きさと余白の揃え。**`set.align` が効いた実行にだけ出る**——色だけを
+    /// 揃えた実行では `align` から `clamped` までの 5 つがキーごと現れない
+    #[serde(flatten)]
+    pub placement: Option<SetPlacementReport>,
+    /// 色の揃え。**`set.match_color` で基準を測れた実行にだけ出る**
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub match_color: Option<SetColorReport>,
+}
+
+/// `set.align` が実際に何で揃えたか。
+#[derive(Debug, Serialize)]
+pub struct SetPlacementReport {
     /// 何で揃えたか（"height" / "bbox"）
     pub align: &'static str,
     /// 効いた目標 T。**点ごとに実際に効いた占有率はこれではない**
@@ -1157,6 +1235,35 @@ pub struct SetReport {
     /// 占有率が 1.0 を超えて上限で止まった項目の数。
     /// 0 でない項目は `SET_SCALE_CLAMPED` を持つ
     pub clamped: usize,
+}
+
+/// `set.match_color` がセット全体で何をしたか。項目ごとの値は
+/// `results[].result.match_color` が返す。
+#[derive(Debug, Serialize)]
+pub struct SetColorReport {
+    /// 頼まれたこと（"measure" / "apply"）
+    pub mode: &'static str,
+    /// 基準の項目の `input`
+    pub reference: String,
+    /// 基準と比べられた項目の数（基準そのものは数えない）
+    pub measured: usize,
+    /// 基準へ寄せた項目の数
+    pub applied: usize,
+    /// 寄せるよう頼まれたが寄せなかった項目の数（`MATCH_COLOR_SKIPPED` を持つ）
+    pub skipped: usize,
+    /// 基準から離れたままの項目の数（`SET_COLOR_MISMATCH` を持つ）
+    pub mismatched: usize,
+    /// 基準との色差（ΔE76）のセット内の最大と平均。揃える前
+    pub delta_e_before: SpreadReport,
+    /// 同じ数の、揃えた後（`measure` では前と同じ）
+    pub delta_e_after: SpreadReport,
+}
+
+/// セット内のばらつき（基準との ΔE76）。比べられた項目が無ければどちらも 0。
+#[derive(Debug, Serialize)]
+pub struct SpreadReport {
+    pub max: f64,
+    pub mean: f64,
 }
 
 /// `--fail-on` の判定。**`--fail-on` を指定したときだけ出る。**

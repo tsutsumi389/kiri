@@ -19,7 +19,7 @@ AIエージェントから使われることを前提とした、EC商品画像�
 - **設定の探索を kiri に任せられる** — `--optimize` は `info` → `cutout` → 調整という 3 手のループを 1 コマンドへ畳む。[探索を kiri に任せる](docs/commands/05-4-guidance.md#探索を-kiri-に任せる--optimize)を参照
 - **迷ったら `--auto`** — 既定で切り、警告が出たときだけ探索（`--optimize`）と境界の解き直し（`--edge-repair auto`）へ昇格する。きれいに切れる画像では何も足さず、成果物は 1 バイトも変わらない。[警告が出たときだけ任せる](docs/commands/05-4-guidance.md#警告が出たときだけ任せる--auto)を参照
 - **仕上げまで 1 本で** — キャンバス配置、[落ち影の合成](docs/commands/05-5-finishing.md#落ち影を合成する)（`--shadow synth`）、[反射の合成](docs/commands/05-5-finishing.md#反射を合成する)（`--reflect on`）、回転、Web配信形式への変換
-- **結果を自分で採点する** — `mask` が返す 7 項目（前景比率・ハロー・境界の色差・遷移幅・輪郭の粗さ・縁の汚染・外周接触）と、機械可読な 54 の警告。縁と輪郭の警告は[悪い区間の座標](docs/commands/05-6-verify.md#警告は場所も言うdataregions)も返し、`--bbox --normalized` へそのまま渡せる。`--edge-repair auto` はその区間だけ[境界を解き直す](docs/commands/05-3-boundary.md#悪い区間だけ解き直す--edge-repair)
+- **結果を自分で採点する** — `mask` が返す 7 項目（前景比率・ハロー・境界の色差・遷移幅・輪郭の粗さ・縁の汚染・外周接触）と、機械可読な 57 の警告。縁と輪郭の警告は[悪い区間の座標](docs/commands/05-6-verify.md#警告は場所も言うdataregions)も返し、`--bbox --normalized` へそのまま渡せる。`--edge-repair auto` はその区間だけ[境界を解き直す](docs/commands/05-3-boundary.md#悪い区間だけ解き直す--edge-repair)
 - **素材の出来も測る** — 切り方とは別に、素材そのもののピンボケ（商品の領域のエッジの立ち上がり幅）・拡大済みの素材（スペクトルから推した実効解像度）・JPEG のブロックを `quality` として返し、悪ければ場所と次の一手つきで警告する（[素材の出来を測る](docs/commands/05-6-verify.md#素材の出来を測るquality)）。kiri は直さない——撮り直しや元ファイルの取り寄せは kiri の外の手である
 - **AIエージェント向けの構造化I/O** — `--json` で結果を返し、stdout はJSONのみ、ログは stderr に分離
 - **契約を自分で配る** — `kiri schema` がオプションと警告・エラー code の一覧を返す。README を読ませなくてよい
@@ -78,7 +78,7 @@ kiri 本体は別に入れておく（`cargo install --path .`）。
 | `kiri resize` | 大きさを変える | [04-convert-resize-rotate.md](docs/commands/04-convert-resize-rotate.md) |
 | `kiri rotate` | 回す。90 度単位は無劣化 | [04-convert-resize-rotate.md](docs/commands/04-convert-resize-rotate.md) |
 | `kiri cutout` | **背景を透過して切り抜く。**キャンバス配置・影・反射・規格判定まで | [05-cutout.md](docs/commands/05-cutout.md) |
-| `kiri batch` | spec を渡してまとめて処理する。セット内で大きさと余白を揃える | [06-batch.md](docs/commands/06-batch.md) |
+| `kiri batch` | spec を渡してまとめて処理する。セット内で大きさと余白、色と露出を揃える | [06-batch.md](docs/commands/06-batch.md) |
 | `kiri lint` | 既存の画像をモール規格で検査する | [07-lint.md](docs/commands/07-lint.md) |
 | `kiri compose` | 素材と文字を 1 枚へ組む。`--profile note` で note の見出し画像の規格を当て、一覧に縮んだときに読めるかを測る | [08-compose.md](docs/commands/08-compose.md) |
 | `kiri model` | セグメンテーションモデルの素性と置き場所を返す | [09-model.md](docs/commands/09-model.md) |

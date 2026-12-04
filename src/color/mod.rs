@@ -1,5 +1,7 @@
 pub mod icc;
 pub mod lab;
+/// セットの中で商品の色と露出を基準の 1 枚へ揃える段（`batch` の `set.match_color`）。
+pub mod match_color;
 /// 背景をグレーカードとして白点と露出を正す段（既定 off）。
 ///
 /// **`cutout/` ではなくここに置く。** 切り抜きの一部ではなく、切り抜きの前に

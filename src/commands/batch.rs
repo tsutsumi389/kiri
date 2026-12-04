@@ -14,6 +14,7 @@ use crate::cli::{
     parse_size,
 };
 use crate::color::normalize::NormalizeMode;
+use crate::commands::cutout::{ColourProbe, ColourTask};
 use crate::commands::{cutout, output};
 use crate::compliance::FailOn;
 use crate::cutout::{
@@ -25,7 +26,8 @@ use crate::image_io::derive::DeriveSpec;
 use crate::image_io::load;
 use crate::profile::{self, ExplicitOptions, PROFILE_NAMES};
 use crate::report::{
-    BatchItemReport, BatchReport, ErrorBody, ManifestItem, SCHEMA_VERSION, SetReport,
+    BatchItemReport, BatchReport, ErrorBody, ManifestItem, SCHEMA_VERSION, SetColorReport,
+    SetPlacementReport, SetReport, SpreadReport,
 };
 use crate::segment::SegmentMode;
 use crate::transform::reflect::ReflectMode;
@@ -72,7 +74,9 @@ pub fn run(args: &BatchArgs) -> Result<BatchReport> {
     // その旗の約束である）
     let (set, set_warnings) = resolve_set(&spec, &base, pool.as_ref());
 
-    let process = |item: &BatchItem| -> BatchItemReport {
+    let process = |item: &BatchItem,
+                   task: Option<ColourTask<'_>>|
+     -> (BatchItemReport, Option<ColourProbe>) {
         let input = batch::resolve(&base, &item.input);
         let output = batch::resolve(&base, &item.output);
         let settings = item.settings.merged_over(&spec.defaults);
@@ -80,10 +84,14 @@ pub fn run(args: &BatchArgs) -> Result<BatchReport> {
         let outcome = to_cutout_args(&base, &input, &output, &settings, args.force, args.dry_run)
             .and_then(|mut args| {
                 attach_set(&mut args, set.as_ref().map(|s| s.placement))?;
-                cutout::run(&args)
+                cutout::run_in_set(&args, task)
             });
+        let (outcome, probe) = match outcome {
+            Ok((report, probe)) => (Ok(report), probe),
+            Err(e) => (Err(e), None),
+        };
 
-        match outcome {
+        let report = match outcome {
             Ok(report) => BatchItemReport {
                 input: input.display().to_string(),
                 output: output.display().to_string(),
@@ -103,11 +111,65 @@ pub fn run(args: &BatchArgs) -> Result<BatchReport> {
                 result: None,
                 error: Some(ErrorBody::from(&e)),
             },
-        }
+        };
+        (report, probe)
     };
 
-    // par_iter は入力順を保つので、結果の並びは仕様ファイルどおりになる
-    let results: Vec<BatchItemReport> = map_items(pool.as_ref(), &spec.items, process);
+    // **色を揃えるセットは、基準の項目を先に 1 つだけ処理する。** 基準は動かさない
+    // ので、その 1 回で書き出しまで済む。残りは基準の署名（8KB）を受け取って
+    // 1 回ずつ通る——全点を 2 度切り抜くことも、切り抜いた画像を抱えることもしない。
+    // 色を揃えない spec（`colour` が `None`）は、これまでと同じ 1 本の map を通る
+    let colour = spec.colour_plan();
+    let mut colour_warnings = Vec::new();
+    let results: Vec<BatchItemReport> = match colour {
+        None => map_items(pool.as_ref(), &spec.items, |item| process(item, None).0),
+        Some((mode, index)) => {
+            let reference_input = batch::resolve(&base, &spec.items[index].input)
+                .display()
+                .to_string();
+            // **基準も `--jobs` の池の中で回す。** 外で呼ぶと、切り抜きの中の並列が
+            // 既定の池（全コア）で走り、この 1 件だけ `--jobs` の上限を破る
+            let reference = || {
+                process(
+                    &spec.items[index],
+                    Some(ColourTask::Reference {
+                        input: &reference_input,
+                    }),
+                )
+            };
+            let (reference_report, probe) = match pool.as_ref() {
+                Some(pool) => pool.install(reference),
+                None => reference(),
+            };
+            if probe.is_none() {
+                colour_warnings.push(colour_not_measured(&reference_input, &reference_report));
+            }
+            // 並びを保つため、基準の席には番号だけを置いて後で差し替える
+            let indexed: Vec<(usize, &BatchItem)> = spec.items.iter().enumerate().collect();
+            let run = |&(i, item): &(usize, &BatchItem)| -> Option<BatchItemReport> {
+                if i == index {
+                    return None;
+                }
+                let task = probe.as_ref().map(|reference| ColourTask::Against {
+                    reference,
+                    input: &reference_input,
+                    apply: mode == batch::MatchColor::Apply,
+                });
+                Some(process(item, task).0)
+            };
+            let rest: Vec<Option<BatchItemReport>> = match pool.as_ref() {
+                None => indexed.iter().map(run).collect(),
+                Some(pool) => pool.install(|| indexed.par_iter().map(run).collect()),
+            };
+            let mut reference_report = Some(reference_report);
+            rest.into_iter()
+                .map(|r| {
+                    r.or_else(|| reference_report.take())
+                        .expect("基準の席は 1 つ")
+                })
+                .collect()
+        }
+    };
 
     let failed = results.iter().filter(|r| r.status == "error").count();
     let rejected = results.iter().filter(|r| r.status == REJECTED).count();
@@ -119,10 +181,11 @@ pub fn run(args: &BatchArgs) -> Result<BatchReport> {
     // **セット統一の報告は指示についてのもの**なので、書き出しの結果より先に
     // 並べる（`cutout::run` が指示の警告を結果の警告より先に置くのと同じ）
     let mut warnings = set_warnings;
+    warnings.extend(colour_warnings);
     warnings.extend(manifest_warnings);
     warnings.extend(write_manifest(args, &results, failed)?);
 
-    let set = set.map(|set| SetReport {
+    let placement = set.map(|set| SetPlacementReport {
         align: set.placement.align.as_str(),
         // **丸めない。** `align: "bbox"` では `f_i = T` なので、ここと
         // `results[].result.canvas.fill_ratio` は同じ 1 つの数である。片方だけを
@@ -144,6 +207,12 @@ pub fn run(args: &BatchArgs) -> Result<BatchReport> {
             })
             .count(),
     });
+    let match_color = colour.and_then(|(mode, _)| set_colour_report(mode, &results));
+    // 大きさも色も効かなかった実行では、`set` はキーごと現れない
+    let set = (placement.is_some() || match_color.is_some()).then_some(SetReport {
+        placement,
+        match_color,
+    });
 
     Ok(BatchReport {
         schema_version: SCHEMA_VERSION,
@@ -161,6 +230,80 @@ pub fn run(args: &BatchArgs) -> Result<BatchReport> {
         warnings,
         elapsed_ms: started.elapsed().as_millis(),
         results,
+    })
+}
+
+/// 基準の項目を測れなかったことを、実行全体の警告として言う。
+fn colour_not_measured(reference: &str, report: &BatchItemReport) -> Warning {
+    let reason = if report.result.is_some() {
+        "no_material"
+    } else {
+        "failed"
+    };
+    Warning::new(
+        WarningCode::SetColorNotMeasured,
+        "色の基準にする項目を測れなかったので、色を測っても揃えてもいません",
+    )
+    .with_hint(if reason == "failed" {
+        "基準の項目が失敗しています（理由は results[] が言います）。直すか、\
+         set.color_reference で別の項目を基準にしてください"
+    } else {
+        "基準の項目に、色を測れるだけの商品の画素がありません。\
+         set.color_reference で別の項目を基準にしてください"
+    })
+    .with_data("reference", reference)
+    .with_data("reason", reason)
+}
+
+/// 項目ごとの `match_color` から、セット全体の報告を組む。
+///
+/// **基準を測れなかった実行では `None`**（どの項目にも `match_color` が無い）。
+fn set_colour_report(
+    mode: batch::MatchColor,
+    results: &[BatchItemReport],
+) -> Option<SetColorReport> {
+    let blocks: Vec<&crate::report::MatchColorReport> = results
+        .iter()
+        .filter_map(|r| r.result.as_ref()?.match_color.as_ref())
+        .collect();
+    let reference = blocks.iter().find(|b| b.role == "reference")?;
+    if reference.status != "reference" {
+        return None;
+    }
+    let items: Vec<&&crate::report::MatchColorReport> =
+        blocks.iter().filter(|b| b.role == "item").collect();
+    let spread = |pick: fn(&crate::report::MatchColorReport) -> Option<f64>| {
+        let values: Vec<f64> = items.iter().filter_map(|b| pick(b)).collect();
+        let max = values.iter().copied().fold(0.0, f64::max);
+        let mean = if values.is_empty() {
+            0.0
+        } else {
+            values.iter().sum::<f64>() / values.len() as f64
+        };
+        SpreadReport {
+            max,
+            mean: (mean * 100.0).round() / 100.0,
+        }
+    };
+    let has = |code: WarningCode| {
+        results
+            .iter()
+            .filter(|r| {
+                r.result
+                    .as_ref()
+                    .is_some_and(|c| c.warnings.iter().any(|w| w.code == code))
+            })
+            .count()
+    };
+    Some(SetColorReport {
+        mode: mode.as_str(),
+        reference: reference.reference.clone(),
+        measured: items.iter().filter(|b| b.delta_e_before.is_some()).count(),
+        applied: items.iter().filter(|b| b.status == "applied").count(),
+        skipped: has(WarningCode::MatchColorSkipped),
+        mismatched: has(WarningCode::SetColorMismatch),
+        delta_e_before: spread(|b| b.delta_e_before),
+        delta_e_after: spread(|b| b.delta_e_after),
     })
 }
 
@@ -218,7 +361,8 @@ fn resolve_set(
     };
     // 綴りと値域は `batch::load` が spec を読んだ時点で断っている。ここへ
     // 届く時点でどちらも解ける（解けなければ `run()` はもう返っている）
-    let (Ok(align), Ok(target)) = (set.align(), set.target()) else {
+    // `align` を書かない `set`（色だけを揃える）では、大きさは何も揃えない
+    let (Ok(Some(align)), Ok(target)) = (set.align(), set.target()) else {
         return (None, Vec::new());
     };
 

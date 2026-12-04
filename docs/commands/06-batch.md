@@ -43,7 +43,8 @@ x broken.jpg  失敗
 `derive` / `sizes` / `formats` / `naming`）。
 
 最上位に書けるのは `defaults` / `items` と、セット全体を 1 つの基準で揃える
-[`set`](#セット内でスケールと余白を揃えるset) の 3 つだけである。
+[`set`](#セット内でスケールと余白を揃えるset) の 3 つだけである（`set` は
+[色と露出](#セット内で色と露出を揃えるsetmatch_color)も揃えられる）。
 
 `trimap` / `alpha_trimap` / `fg_mask` / `bg_mask` は画像のパスで、`input` と同じく
 **仕様ファイルの場所**を基準に解決する。`fg_polygons` / `bg_polygons` は `[[x1,y1,x2,y2,...], ...]` で、
@@ -228,6 +229,105 @@ x broken.jpg  失敗
 
 `--jobs` を変えても `T` は 1 ビットも動かない（測った値を並べ替えてから中央を
 採るので、順序に依らない）。`--dry-run` でも測りは走る。
+
+## セット内で色と露出を揃える（`set.match_color`）
+
+同じ商品を角度を変えて撮った数枚は、露出や色温度が 1 枚ずつ少し違う。並べると
+「同じ商品なのに色が違って見える」。`set.match_color` は**商品の画素だけ**を測り、
+基準の 1 枚へ残りを寄せる。
+
+```json
+{
+  "set": { "match_color": "apply" },
+  "defaults": { "format": "png" },
+  "items": [
+    { "input": "front.jpg", "output": "out/front.png" },
+    { "input": "side.jpg",  "output": "out/side.png" },
+    { "input": "back.jpg",  "output": "out/back.png" }
+  ]
+}
+```
+
+| キー | 値 | 意味 |
+|---|---|---|
+| `set.match_color` | `off`（既定） / `measure` / `apply` | `measure` は測って報告するだけで画素を動かさない。`apply` は寄せてよいと判断できた項目だけを寄せる |
+| `set.color_reference` | 項目の `input` と同じ綴り | 基準にする項目。書かなければ **items の先頭** |
+
+`align` と一緒に書いてもよいし、`match_color` だけでもよい（そのときは `canvas` も
+要らない）。**書かなければ結果 JSON も出力も 1 バイトも変わらない。**
+
+- **測るのは商品の中まで不透明な画素だけ**である。背景も、縁の半透明の画素も、
+  白へ飛んだ画素も黒へ潰れた画素も統計に入れない。背景は「寄せてよいか」の
+  裏づけにだけ使う
+- **基準は 1 画素も動かさない。** 残りの項目へ掛けるのはチャンネルごとのゲイン
+  （線形光）だけで、階調のカーブや彩度は触らない。切り抜いた後、回転とキャンバスの
+  前に掛かる
+- `--white-balance auto` / `--exposure auto`（[前処理](05-1-preprocess.md)）とは
+  役が違う。あちらは**背景を物差しに 1 枚ずつ**絶対的に正し、こちらは**商品どうしを
+  相対的に**揃える。両方書けば、正規化した後の画素を測って揃える
+
+### 寄せない条件（`MATCH_COLOR_SKIPPED`）
+
+**誤って揃えるより、揃えない。** 色違いの商品（赤と青、濃紺と紺）を同じ色へ
+塗り替えるのは、ばらついたまま出すより悪い。次のどれかに当たった項目は
+1 画素も動かさず、`MATCH_COLOR_SKIPPED` が `data.reason` で理由を言う。
+
+| `reason` | 何が起きたか | 次の一手 |
+|---|---|---|
+| `gain_out_of_range` | 要る補正が露出 ±1.25 段、色かぶり 1.75 倍を超える | 色違いならセット（spec）を分ける。同じ商品なら撮り直す |
+| `background_disagrees` | 商品が求める補正と、背景が求める補正が食い違う（log2 で 0.07 超）。色違い・濃淡違い・見えている面の違い | 同上。同じ商品なら `set.color_reference` で基準を選び直す |
+| `background_unusable` | 背景が白く飛んでいる（253 以上）か暗すぎて、撮影条件の違いを裏づけられない | 背景を飛ばさずに撮った素材を使う |
+| `poor_fit` | ゲインを掛けても色差が減らない | 照明の質が違う。撮り直す |
+| `would_clip` | 寄せた後に白へ飛んでいる画素が、基準の飛びを 2% 超える | 明るいほうを基準にしない（`set.color_reference`） |
+| `no_material` | 商品の標本が足りない | 切り抜きを直す |
+
+**背景の裏づけが要るのは、商品の画素だけでは分けられないからである。** 露出が
+半段違う同じ商品と、半段ぶん濃い色違いは、商品の画素では同じ形の差になる。
+違うのは背景で、撮影条件が変わったなら背景も同じだけ動いている。そのため
+**同じ背景の前で撮ったセットにしか効かない**（白く飛ばした背景では補正しない）。
+しきい値と測定は [Phase 39](../phases/20-phase-39.md) にある。
+
+### 結果
+
+セットの集計は `set.match_color`、項目ごとの値は `results[].result.match_color` が返す。
+
+```json
+"set": {
+  "match_color": {
+    "mode": "apply", "reference": "set/remote_red_a.png",
+    "measured": 6, "applied": 3, "skipped": 3, "mismatched": 2,
+    "delta_e_before": { "max": 31.6, "mean": 10.64 },
+    "delta_e_after":  { "max": 31.6, "mean": 7.32 }
+  }
+}
+```
+
+```json
+"match_color": {
+  "role": "item", "reference": "set/remote_red_a.png",
+  "status": "applied", "reason": null,
+  "delta_e_before": 4.47, "delta_e_after": 0.04,
+  "gain": [0.9119, 1.002, 1.1357], "exposure_stops": -0.0728,
+  "estimate": { "gain": [0.9119, 1.002, 1.1357], "exposure_stops": -0.0728, "cast": 1.2454,
+                "residual_before": 4.02, "residual": 0.11, "background_disagreement": 0.0083 },
+  "clipped_ratio": 0.0, "source_clipped_ratio": 0.0163,
+  "shift": { "mean": 3.88, "p95": 6.0, "max": 28.38 }
+}
+```
+
+- `delta_e_before` / `delta_e_after` は基準との色差（商品の平均色どうしの ΔE76）で、
+  `after` は**書き出す画素で測り直した値**である。`status` は `reference` /
+  `applied` / `no_change`（差が 1.0 未満で直すものが無い） / `skipped` /
+  `measured` / `not_measured`
+- `estimate` は当てたかどうかに関わらず出るので、見送られた理由を数で確かめられる
+- `shift` は商品の画素が**読み込んだ画像から出力までに**どれだけ動いたか（画素ごとの
+  ΔE76）。切り抜き（縁の色抜き）と色合わせの両方を含むので、基準でも 0 とは限らない
+- 色差が 2.0 を超えたまま残った項目には `SET_COLOR_MISMATCH` が出る（`measure` の
+  項目と、`apply` でも寄せなかった項目）。門にするなら `fail_on` へ
+  `match_color_delta_e>2` を書く
+- 基準の項目が失敗したか測れなければ、色は測りも揃えもせず、実行全体に
+  `SET_COLOR_NOT_MEASURED` が 1 つ出る（残りの項目は普通に処理する）
+- 基準を先に 1 枚処理し、残りを並列に回す。`--jobs` にもスレッド数にも結果は依らない
 
 **マニフェストは実行全体で 1 つ**なので、spec のキーではなく `kiri batch --manifest`
 で渡す。数百点が同じパスへ順に書けば、最後の 1 件だけが残る目録になってしまう。

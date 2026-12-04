@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use crate::batch::SetPlacement;
 use crate::cli::{CutoutArgs, OutputOpts, Polygon, RotateArg};
 use crate::color::lab::{delta_e76_f32, linear_to_lab, srgb_linear_lut};
+use crate::color::match_color;
 use crate::color::normalize;
 use crate::commands::output::{self, round4};
 use crate::commands::segment;
@@ -32,9 +33,10 @@ use crate::image_io::{IccPolicy, LoadOptions, OutputFormat, SaveOptions, load, s
 use crate::preview::{PreviewSpec, contact_sheet};
 use crate::profile;
 use crate::report::{
-    CanvasReport, ColorReport, ConstraintsReport, CutoutReport, Dimensions, EdgeRepairMetrics,
-    EdgeRepairReport, MaskReport, OptimizeCandidate, OptimizeReport, OptimizeScore, ProfileRef,
-    ReflectReport, RotateReport, SCHEMA_VERSION, SegmentReport, SettingsReport, ShadowReport,
+    CanvasReport, ColorReport, ColorShiftReport, ConstraintsReport, CutoutReport, Dimensions,
+    EdgeRepairMetrics, EdgeRepairReport, MaskReport, MatchColorEstimate, MatchColorReport,
+    OptimizeCandidate, OptimizeReport, OptimizeScore, ProfileRef, ReflectReport, RotateReport,
+    SCHEMA_VERSION, SegmentReport, SettingsReport, ShadowReport,
 };
 use crate::transform::canvas::{CanvasSpec, apply as canvas_apply, composite, plan as canvas_plan};
 use crate::transform::reflect::{self, ReflectMode, ReflectSpec};
@@ -43,6 +45,39 @@ use crate::transform::shadow::{self, ShadowMode, ShadowSpec};
 use crate::warning::{Warning, WarningCode};
 
 pub fn run(args: &CutoutArgs) -> Result<CutoutReport> {
+    run_in_set(args, None).map(|(report, _)| report)
+}
+
+/// セットの色合わせで、この項目に頼むこと（`batch` の `set.match_color`）。
+///
+/// **`CutoutArgs` に載せない。** 基準の署名は他の項目を切り抜いた結果で、引数では
+/// ない。`run` を通る実行（`kiri cutout` と、色を揃えない batch）は `None` を渡すので、
+/// 色合わせのコードを 1 行も通らない。
+#[derive(Clone, Copy)]
+pub enum ColourTask<'a> {
+    /// 基準として測る。画素は動かさない
+    Reference { input: &'a str },
+    /// 基準と比べる。`apply` なら、当ててよいときだけ基準へ寄せる
+    Against {
+        reference: &'a ColourProbe,
+        input: &'a str,
+        apply: bool,
+    },
+}
+
+/// 基準の項目から持ち出すもの（8KB）。
+#[derive(Debug, Clone)]
+pub struct ColourProbe {
+    signature: match_color::Signature,
+    /// 推定した背景の色。不透明な外周から測れなかったなら `None`
+    background: Option<[u8; 3]>,
+}
+
+/// `run` に、セットの色合わせを足したもの。基準として測れたら署名を返す。
+pub fn run_in_set(
+    args: &CutoutArgs,
+    task: Option<ColourTask<'_>>,
+) -> Result<(CutoutReport, Option<ColourProbe>)> {
     let started = Instant::now();
     // **profile はここで当てる。** 設定が確定する場所が 1 つしかないのが
     // 要点で、CLI と spec のどちらから来た指定も同じ 1 行を通る。`parse()` や
@@ -355,6 +390,11 @@ pub fn run(args: &CutoutArgs) -> Result<CutoutReport> {
     // 結果は書き出しまで生きる。エッジごとの集計は区間へ束ねて手放す
     quality.settle();
 
+    // **セットの色合わせは、元画像を手放す前・回す前に掛ける。** 測るのは最終マスクの
+    // 前景（解き直しと埋め戻しが済んだ後）で、動いた量は読み込んだ画素と比べる。
+    // 影と反射は合わせた後の商品から作られる。`task` が無い実行はここを通らない
+    let matched = task.map(|task| match_colour(task, &loaded.image, &mut result));
+
     // **元画像はここで手放す。** この先で元の画素を読むのは `--preview` の
     // 並べた図だけで、配置・影・書き出しはどれも切り抜いた結果のほうを使う。
     // 抱えたままだと、24.5MP では 98MB が書き出しの山（切り抜いた画像と
@@ -409,6 +449,14 @@ pub fn run(args: &CutoutArgs) -> Result<CutoutReport> {
     // **素材の出来は切り抜きの警告の後に置く。** 切り方の警告は kiri の中で
     // 直せる手を持つが、こちらは素材そのものの話で、直す手は kiri の外にある
     warnings.extend(quality.warnings());
+    // セットの色は素材の出来のさらに後。1 枚の中の話ではなく、基準との関係である
+    let (match_color, probe) = match matched {
+        Some(matched) => {
+            warnings.extend(matched.warnings);
+            (Some(matched.report), matched.probe)
+        }
+        None => (None, None),
+    };
 
     // **切り抜いてから回す。** 逆順にすると、回転が四隅に作った透過の余白が
     // 画像の外周に乗り、背景推定がその余白を背景色の標本として数える
@@ -574,12 +622,12 @@ pub fn run(args: &CutoutArgs) -> Result<CutoutReport> {
     // 書式の検査はここではなく clap（CLI）と `to_cutout_args`（spec）で
     // 済んでいる——切り抜きを回し切ってから綴り違いに気づく形にしない
     let quality = quality.report(output_scale);
-    let compliance = args
-        .fail_on
-        .as_ref()
-        .map(|f| f.evaluate_with(&mask, Some(&quality), &warnings));
+    let compliance = args.fail_on.as_ref().map(|f| {
+        let colour = match_color.as_ref().and_then(|m| m.delta_e_after);
+        f.evaluate_in_set(&mask, Some(&quality), colour, &warnings)
+    });
 
-    Ok(CutoutReport {
+    let report = CutoutReport {
         schema_version: SCHEMA_VERSION,
         input: args.input.display().to_string(),
         source: Dimensions {
@@ -661,6 +709,7 @@ pub fn run(args: &CutoutArgs) -> Result<CutoutReport> {
             }),
         },
         color: colour.as_ref().map(color_report),
+        match_color,
         applied_bbox: bbox.map(|(x1, y1, x2, y2)| [x1, y1, x2, y2]),
         constraints: opts.constraints.as_ref().map(constraints_report),
         segment: segment_report,
@@ -678,7 +727,248 @@ pub fn run(args: &CutoutArgs) -> Result<CutoutReport> {
         preview,
         elapsed_ms: started.elapsed().as_millis(),
         warnings,
+    };
+    Ok((report, probe))
+}
+
+/// 色合わせがこの項目にしたこと。
+struct Matched {
+    report: MatchColorReport,
+    warnings: Vec<Warning>,
+    /// 基準として測れたときの署名
+    probe: Option<ColourProbe>,
+}
+
+fn round2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+/// セットの色合わせを 1 項目に掛ける。
+///
+/// `source` は切り抜きが見た画素（ICC 変換と色の正規化が済んだ後）、`result.image` は
+/// 切り抜いた結果。当てるときは `result.image` をその場で書き換える。
+fn match_colour(
+    task: ColourTask<'_>,
+    source: &image::RgbaImage,
+    result: &mut CutoutResult,
+) -> Matched {
+    let background = result
+        .background
+        .from_opaque
+        .then_some(result.background.rgb);
+    let signature = match_color::measure(&result.image);
+    let (reference_input, role) = match task {
+        ColourTask::Reference { input } => (input, "reference"),
+        ColourTask::Against { input, .. } => (input, "item"),
+    };
+    let mut report = MatchColorReport {
+        role,
+        reference: reference_input.to_string(),
+        status: "not_measured",
+        reason: None,
+        delta_e_before: None,
+        delta_e_after: None,
+        gain: [1.0; 3],
+        exposure_stops: 0.0,
+        estimate: None,
+        clipped_ratio: 0.0,
+        source_clipped_ratio: signature.as_ref().map(|s| round4(s.blown_ratio())),
+        shift: None,
+    };
+    let mut warnings = Vec::new();
+    let mut probe = None;
+
+    match (task, signature) {
+        (ColourTask::Reference { .. }, Some(signature)) => {
+            report.status = "reference";
+            report.delta_e_before = Some(0.0);
+            report.delta_e_after = Some(0.0);
+            probe = Some(ColourProbe {
+                signature,
+                background,
+            });
+        }
+        // 基準を測れなかったことは batch が実行全体の警告として言う
+        (ColourTask::Reference { .. }, None) => {}
+        (ColourTask::Against { apply, .. }, None) => {
+            if apply {
+                report.status = "skipped";
+                report.reason = Some(match_color::Decision::NoMaterial.as_str());
+                warnings.push(skipped_warning(
+                    match_color::Decision::NoMaterial.as_str(),
+                    reference_input,
+                    None,
+                ));
+            }
+        }
+        (
+            ColourTask::Against {
+                reference, apply, ..
+            },
+            Some(signature),
+        ) => {
+            let background_gain = match (background, reference.background) {
+                (Some(item), Some(reference)) => match_color::background_gain(item, reference),
+                _ => None,
+            };
+            let fit = match_color::fit(&signature, &reference.signature, background_gain);
+            report.delta_e_before = Some(round2(fit.delta_e_before));
+            report.delta_e_after = report.delta_e_before;
+            report.estimate = Some(MatchColorEstimate {
+                gain: fit.gain.map(round4),
+                exposure_stops: snap(round4(fit.exposure_stops)),
+                cast: round4(fit.cast),
+                residual_before: round2(fit.residual_before),
+                residual: round2(fit.residual),
+                background_disagreement: fit.background_disagreement.map(round4),
+            });
+            let mut decision = match_color::decide(&fit);
+            if decision == match_color::Decision::NoMaterial {
+                // **比べられなかったものを「差が 0」と言わない。** 共通の帯が足りない
+                // ときの色差は測れた値ではないので、数も見積もりも出さない
+                // （`--fail-on match_color_delta_e` は unmeasurable になる）
+                report.delta_e_before = None;
+                report.delta_e_after = None;
+                report.estimate = None;
+            }
+            let mut clip = None;
+            // 当てた後の色差。**当てる前に、丸めと飽和を通った値で測る**
+            let mut after = fit.delta_e_after;
+            if decision == match_color::Decision::Apply && apply {
+                let would = match_color::clip_ratio(&result.image, fit.gain);
+                if match_color::is_identity(fit.gain) {
+                    decision = match_color::Decision::NoChange;
+                } else if match_color::would_clip(would, reference.signature.blown_ratio()) {
+                    report.status = "skipped";
+                    report.reason = Some("would_clip");
+                    warnings.push(
+                        skipped_warning("would_clip", reference_input, Some(&fit))
+                            .with_data("clipped_ratio", round4(would.new))
+                            .with_data("blown_ratio", round4(would.blown_after)),
+                    );
+                } else {
+                    after = match_color::measure_gained(&result.image, fit.gain)
+                        .map(|after| match_color::fit(&after, &reference.signature, None))
+                        .map_or(fit.delta_e_after, |after| after.delta_e_before);
+                    // 見積もりでは近づくはずが、実際の画素では遠ざかる。当てない
+                    if round2(after) > round2(fit.delta_e_before) {
+                        decision = match_color::Decision::PoorFit;
+                    }
+                    clip = Some(would);
+                }
+            }
+            if report.reason.is_none() {
+                match decision {
+                    match_color::Decision::NoMaterial if !apply => {}
+                    _ if !apply => report.status = "measured",
+                    match_color::Decision::NoChange => report.status = "no_change",
+                    match_color::Decision::Apply => {
+                        match_color::apply(&mut result.image, fit.gain);
+                        report.status = "applied";
+                        report.gain = fit.gain.map(round4);
+                        report.exposure_stops = snap(round4(fit.exposure_stops));
+                        report.clipped_ratio = round4(clip.map_or(0.0, |c| c.new));
+                        report.delta_e_after = Some(round2(after));
+                    }
+                    refused => {
+                        report.status = "skipped";
+                        report.reason = Some(refused.as_str());
+                        warnings.push(skipped_warning(
+                            refused.as_str(),
+                            reference_input,
+                            Some(&fit),
+                        ));
+                    }
+                }
+            }
+            if let Some(delta_e) = report.delta_e_after {
+                if delta_e > match_color::MISMATCH_DELTA_E {
+                    warnings.push(mismatch_warning(delta_e, reference_input, apply));
+                }
+            }
+        }
+    }
+    report.shift = match_color::shift(source, &result.image).map(|s| ColorShiftReport {
+        mean: round2(s.mean),
+        p95: round2(s.p95),
+        max: round2(s.max),
+    });
+    Matched {
+        report,
+        warnings,
+        probe,
+    }
+}
+
+/// 基準へ寄せなかったことを、理由と数つきで言う。
+fn skipped_warning(
+    reason: &'static str,
+    reference: &str,
+    fit: Option<&match_color::Fit>,
+) -> Warning {
+    let (what, hint) = match reason {
+        "gain_out_of_range" => (
+            "基準との差が撮影条件の違いとして大きすぎる",
+            "別の色の商品か、照明が大きく違う写真です。色違いならセット（spec）を分けてください。\
+             同じ商品なら set.color_reference で基準を選び直すか、撮り直してください",
+        ),
+        "background_disagrees" => (
+            "商品の色の差が背景の動きと食い違う",
+            "撮影条件（露出・白点）の違いなら背景も同じ倍率で動きます。色違いの商品か、\
+             見えている面が違う構図です。別商品ならセットを分けてください。背景が白い紙なら \
+             white_balance / exposure の auto が背景を物差しに 1 枚ずつ正します",
+        ),
+        "background_unusable" => (
+            "背景が白く飛んでいて（または暗すぎて）、撮影条件の違いだと裏づけられない",
+            "商品の画素だけからは、濃淡違いの別商品と露出の差を区別できません。\
+             背景を飛ばさずに撮った素材なら寄せられます",
+        ),
+        "would_clip" => (
+            "寄せると、基準では飛んでいない面まで白へ飛ぶ",
+            "set.color_reference で、この項目より明るくない項目を基準にしてください",
+        ),
+        "poor_fit" => (
+            "1 つのゲインでは基準との差を説明できない",
+            "見えている面か照明が違います。set.color_reference で基準を選び直してください",
+        ),
+        _ => (
+            "商品の中まで不透明な画素が足りず、色を測れない",
+            "切り抜きの結果（mask.foreground_ratio）を確かめてください",
+        ),
+    };
+    let mut warning = Warning::new(
+        WarningCode::MatchColorSkipped,
+        format!("{what}ので、色を基準へ寄せていません"),
+    )
+    .with_hint(hint)
+    .with_data("reason", reason)
+    .with_data("reference", reference);
+    if let Some(fit) = fit {
+        warning = warning
+            .with_data("delta_e", round2(fit.delta_e_before))
+            .with_data("exposure_stops", snap(round4(fit.exposure_stops)))
+            .with_data("cast", round4(fit.cast));
+        if let Some(d) = fit.background_disagreement {
+            warning = warning.with_data("background_disagreement", round4(d));
+        }
+    }
+    warning
+}
+
+/// 基準から離れたままであることを言う。
+fn mismatch_warning(delta_e: f64, reference: &str, apply: bool) -> Warning {
+    Warning::new(
+        WarningCode::SetColorMismatch,
+        format!("商品の色が基準の項目から ΔE {delta_e:.2} 離れています"),
+    )
+    .with_hint(if apply {
+        "寄せなかった理由は、同じ項目の MATCH_COLOR_SKIPPED の data.reason が言います"
+    } else {
+        "set.match_color を apply にすると、撮影条件の違いだと裏づけられた項目を基準へ寄せます"
     })
+    .with_data("delta_e", delta_e)
+    .with_data("threshold", match_color::MISMATCH_DELTA_E)
+    .with_data("reference", reference)
 }
 
 /// 縁の警告の hint を、渡された指定から見た次の一手へ差し替える。

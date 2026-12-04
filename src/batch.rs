@@ -31,13 +31,57 @@ pub struct BatchSpec {
 /// ——揃える相手は「このセットの全点」で、1 点だけを見ても決まらない。
 /// `defaults` に置けば項目側で上書きできる形になり、「自分だけ別の基準で
 /// 揃える」という意味を持たない指定が書けてしまう。
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Clone, Default)]
 pub struct SetSpec {
-    /// 何を揃えるか（`"height"` / `"bbox"`）。**必須**
-    pub align: String,
+    /// 大きさと余白を何で揃えるか（`"height"` / `"bbox"`）。
+    ///
+    /// **`match_color` を書かない `set` では必須**（どちらも無い `set` は何も
+    /// 揃えないので断る）。色だけを揃えるセットでは省ける
+    pub align: Option<String>,
     /// 目標の占有率 T。**省けるのが普通の使い方**で、省くと pass 1 で測った
     /// 代表寸法（全点の占有率の中央値）が T になる
     pub fill_ratio: Option<f64>,
+    /// 商品の色と露出を基準の 1 枚へ揃えるか（`"off"` / `"measure"` / `"apply"`）。
+    ///
+    /// `measure` は基準との色差を測って警告するだけで、画素は動かさない。
+    /// `apply` は撮影条件の違いだと裏づけられた項目だけを基準へ寄せる
+    pub match_color: Option<String>,
+    /// 色の基準にする項目。**その項目の `input` と同じ綴りで書く。**
+    /// 省くと先頭の項目が基準になる
+    pub color_reference: Option<PathBuf>,
+}
+
+/// セットの色をどう扱うか。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchColor {
+    /// 測らない（書かないのと同じ）
+    Off,
+    /// 基準との色差を測って報告する。画素は動かさない
+    Measure,
+    /// 測ったうえで、当ててよい項目を基準へ寄せる
+    Apply,
+}
+
+impl MatchColor {
+    /// 書ける綴り。断るときの hint がここから組まれる
+    pub const NAMES: &'static [&'static str] = &["off", "measure", "apply"];
+
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "off" => Some(Self::Off),
+            "measure" => Some(Self::Measure),
+            "apply" => Some(Self::Apply),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Measure => "measure",
+            Self::Apply => "apply",
+        }
+    }
 }
 
 /// 何を揃えるか。
@@ -72,21 +116,62 @@ impl SetAlign {
     }
 }
 
+impl BatchSpec {
+    /// 色を揃える指定と、基準にする項目の番号。**揃えない spec では `None`。**
+    ///
+    /// 綴りと基準の一致は `load` が断っているので、ここへ届く時点でどちらも解ける。
+    pub fn colour_plan(&self) -> Option<(MatchColor, usize)> {
+        let set = self.set.as_ref()?;
+        let mode = set.match_color().ok()?;
+        if mode == MatchColor::Off {
+            return None;
+        }
+        let index = match set.color_reference.as_deref() {
+            None => 0,
+            Some(reference) => self.items.iter().position(|i| i.input == reference)?,
+        };
+        Some((mode, index))
+    }
+}
+
 impl SetSpec {
     /// `align` を解く。**綴りを外したら断る。**
     ///
     /// 未知の値を既定へ落とすと、頼んだのと別の基準でセット全体が揃う。
     /// しかも結果 JSON は「揃えた」と言うので、仕上がりを並べて見るまで
     /// 気づけない。
-    pub fn align(&self) -> Result<SetAlign> {
-        SetAlign::parse(&self.align).ok_or_else(|| {
+    ///
+    /// **書かれていなければ `None`**（大きさは揃えない。`match_color` だけの `set`）。
+    pub fn align(&self) -> Result<Option<SetAlign>> {
+        let Some(name) = self.align.as_deref() else {
+            return Ok(None);
+        };
+        SetAlign::parse(name).map(Some).ok_or_else(|| {
             Error::new(
                 ErrorCode::InvalidSet,
-                format!("'{}' は未対応の set.align です", self.align),
+                format!("'{name}' は未対応の set.align です"),
             )
             .with_hint(format!(
                 "{} のいずれかを指定してください",
                 SetAlign::NAMES.join(" / ")
+            ))
+        })
+    }
+
+    /// `match_color` を解く。**綴りを外したら断る**（`align` と同じ理由）。
+    /// 書かれていなければ `Off`。
+    pub fn match_color(&self) -> Result<MatchColor> {
+        let Some(name) = self.match_color.as_deref() else {
+            return Ok(MatchColor::Off);
+        };
+        MatchColor::parse(name).ok_or_else(|| {
+            Error::new(
+                ErrorCode::InvalidSet,
+                format!("'{name}' は未対応の set.match_color です"),
+            )
+            .with_hint(format!(
+                "{} のいずれかを指定してください",
+                MatchColor::NAMES.join(" / ")
             ))
         })
     }
@@ -438,7 +523,7 @@ const ROOT_KEYS: &[&str] = &["set", "defaults", "items"];
 
 /// `set` の中に書けるキー。**`SETTING_KEYS` は増えない**——`set` は項目の
 /// 設定ではなく最上位の指定なので、`defaults` や項目に書かれたら未知のキーである。
-const SET_KEYS: &[&str] = &["align", "fill_ratio"];
+const SET_KEYS: &[&str] = &["align", "fill_ratio", "match_color", "color_reference"];
 
 /// 仕様ファイルを読み込む。
 pub fn load(path: &Path) -> Result<BatchSpec> {
@@ -487,8 +572,50 @@ fn validate_set(spec: &BatchSpec) -> Result<()> {
     let Some(set) = spec.set.as_ref() else {
         return Ok(());
     };
-    set.align()?;
+    let align = set.align()?;
     set.target()?;
+    let colour = set.match_color()?;
+
+    // **何も揃えない `set` は断る。** 書いた人は何かを揃えたつもりでいる
+    if align.is_none() && colour == MatchColor::Off {
+        return Err(Error::new(
+            ErrorCode::InvalidSet,
+            "set には align か match_color のどちらかが必要です",
+        )
+        .with_hint(format!(
+            "大きさと余白を揃えるなら align（{}）を、色を揃えるなら match_color（measure / apply）を書いてください",
+            SetAlign::NAMES.join(" / ")
+        )));
+    }
+    if align.is_none() && set.fill_ratio.is_some() {
+        return Err(Error::new(
+            ErrorCode::InvalidSet,
+            "set.fill_ratio は set.align と一緒に指定してください",
+        )
+        .with_hint("fill_ratio は align が揃える目標の占有率です"));
+    }
+    if let Some(reference) = set.color_reference.as_deref() {
+        if colour == MatchColor::Off {
+            return Err(Error::new(
+                ErrorCode::InvalidSet,
+                "set.color_reference は set.match_color と一緒に指定してください",
+            )
+            .with_hint("match_color に measure か apply を書いてください"));
+        }
+        if !spec.items.iter().any(|item| item.input == reference) {
+            return Err(Error::new(
+                ErrorCode::InvalidSet,
+                format!(
+                    "set.color_reference の '{}' は items のどの input とも一致しません",
+                    reference.display()
+                ),
+            )
+            .with_hint("基準にする項目の input と同じ綴りで書いてください（省くと先頭の項目）"));
+        }
+    }
+    if align.is_none() {
+        return Ok(());
+    }
 
     let refuse = |location: &str| {
         Err(Error::new(
@@ -924,20 +1051,69 @@ mod tests {
     fn a_set_target_outside_the_unit_interval_is_refused() {
         for bad in [0.0, -0.5, 1.5] {
             let set = SetSpec {
-                align: "height".to_string(),
+                align: Some("height".to_string()),
                 fill_ratio: Some(bad),
+                ..SetSpec::default()
             };
             assert_eq!(set.target().unwrap_err().code.as_str(), "INVALID_SET");
         }
         assert_eq!(
             SetSpec {
-                align: "bbox".to_string(),
-                fill_ratio: Some(0.85)
+                align: Some("bbox".to_string()),
+                fill_ratio: Some(0.85),
+                ..SetSpec::default()
             }
             .target()
             .unwrap(),
             Some(0.85)
         );
+    }
+
+    /// 色を揃える指定は `set` の中に書き、綴りと基準は読んだ時点で検査する。
+    #[test]
+    fn the_colour_plan_comes_from_the_set() {
+        let plan = |json: &str| {
+            let spec = spec_from(json).unwrap();
+            validate_set(&spec).map(|()| spec.colour_plan())
+        };
+        let items =
+            r#""items":[{"input":"a.jpg","output":"a.png"},{"input":"b.jpg","output":"b.png"}]"#;
+        // 書かなければ揃えない。off と書いても同じ
+        assert_eq!(
+            plan(&format!(r#"{{"set":{{"align":"bbox"}},{items}}}"#)).unwrap(),
+            None
+        );
+        assert_eq!(
+            plan(&format!(
+                r#"{{"set":{{"align":"bbox","match_color":"off"}},{items}}}"#
+            ))
+            .unwrap(),
+            None
+        );
+        // align を省いて色だけを揃えられる。基準は省けば先頭
+        assert_eq!(
+            plan(&format!(r#"{{"set":{{"match_color":"apply"}},{items}}}"#)).unwrap(),
+            Some((MatchColor::Apply, 0))
+        );
+        assert_eq!(
+            plan(&format!(
+                r#"{{"set":{{"match_color":"measure","color_reference":"b.jpg"}},{items}}}"#
+            ))
+            .unwrap(),
+            Some((MatchColor::Measure, 1))
+        );
+        // 断る側: 綴り違い、一致しない基準、何も揃えない set、宙に浮いた指定
+        for bad in [
+            r#""set":{"match_color":"on"}"#,
+            r#""set":{"match_color":"apply","color_reference":"c.jpg"}"#,
+            r#""set":{}"#,
+            r#""set":{"match_color":"off"}"#,
+            r#""set":{"align":"bbox","color_reference":"a.jpg"}"#,
+            r#""set":{"match_color":"apply","fill_ratio":0.8}"#,
+        ] {
+            let err = plan(&format!("{{{bad},{items}}}")).unwrap_err();
+            assert_eq!(err.code.as_str(), "INVALID_SET", "見逃した: {bad}");
+        }
     }
 
     /// 綴りの検査に使うキー表と、serde が実際に読むキーが一致すること。

@@ -83,6 +83,20 @@ pub const MISMATCH_DELTA_E: f64 = 2.0;
 const BACKGROUND_MIN: u8 = 16;
 const BACKGROUND_MAX: u8 = 252;
 
+/// 階調の写像を突き合わせるのに要る、商品の明るさの幅（帯の線形値の自然対数の幅）。
+/// 1 段（ln 2）に満たない商品では傾きが決まらない。
+pub const TONE_MIN_SPAN: f64 = std::f64::consts::LN_2;
+
+/// 階調の写像の指数として受ける範囲。**較正して決めた**（docs/phases/22-phase-41.md）。
+pub const TONE_GAMMA_RANGE: (f64, f64) = (0.8, 1.25);
+
+/// 階調の写像を採るのに要る、指数の 1 からの離れ。これより近ければ対角ゲインと同じもの
+/// として扱う（対角ゲインが断った差を、指数の揺れで言い抜けない）。
+pub const TONE_MIN_DEPARTURE: f64 = 0.03;
+
+/// 階調の写像を採るのに要る、帯の残差の下がり方（対角ゲインの残差に対する比）。
+pub const TONE_RESIDUAL_RATIO: f64 = 0.5;
+
 /// 線形値の固定小数（16bit）。**和を整数で持つ**——足す順序に依らず同じ値になる。
 static LINEAR_16: std::sync::LazyLock<[u64; 256]> = std::sync::LazyLock::new(|| {
     let lut = srgb_linear_lut();
@@ -262,8 +276,8 @@ pub fn measure(image: &RgbaImage) -> Option<Signature> {
 ///
 /// 当てる前に「当てたら基準へ近づくか」を、丸めと飽和を通った後の値で確かめるのに使う
 /// （当ててから悪化に気づいても、飽和した画素は戻せない）。
-pub fn measure_gained(image: &RgbaImage, gain: [f64; 3]) -> Option<Signature> {
-    let table = GainTable::build(gain);
+pub fn measure_gained(image: &RgbaImage, curve: impl Into<Curve>) -> Option<Signature> {
+    let table = GainTable::build(curve.into());
     measure_mapped(image, |p| table.map(p))
 }
 
@@ -381,18 +395,14 @@ fn luminance(v: [f64; 3]) -> f64 {
 }
 
 /// 帯ごとの色差（ΔE76）の平均。`gain` を項目の側へ掛けてから比べる。
-fn band_delta_e(pairs: &[([f64; 3], [f64; 3])], gain: [f64; 3]) -> f64 {
+fn band_delta_e(pairs: &[([f64; 3], [f64; 3])], curve: Curve) -> f64 {
     if pairs.is_empty() {
         return 0.0;
     }
     let sum: f64 = pairs
         .iter()
         .map(|(a, b)| {
-            let moved = [
-                (a[0] * gain[0]).min(1.0),
-                (a[1] * gain[1]).min(1.0),
-                (a[2] * gain[2]).min(1.0),
-            ];
+            let moved = curve.map3(*a).map(|v| v.min(1.0));
             f64::from(delta_e76_f32(lab(moved), lab(*b)))
         })
         .sum();
@@ -435,6 +445,58 @@ pub fn background_gain(item: [u8; 3], reference: [u8; 3]) -> Option<[f64; 3]> {
     Some(g)
 }
 
+/// 項目の画素を基準へ寄せる写像（線形光、チャンネルごと）。
+///
+/// `v' = gain[c] × v^gamma`。`gamma` が 1 なら対角ゲインそのもので、Phase 39 の
+/// 写像と 1 ビットも違わない（[`Curve::is_diagonal`]）。`gamma` は 3 チャンネルに
+/// 共通で、色かぶりは `gain` だけが持つ。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Curve {
+    pub gain: [f64; 3],
+    pub gamma: f64,
+}
+
+impl Curve {
+    /// 対角ゲインだけの写像。
+    pub fn gain(gain: [f64; 3]) -> Self {
+        Self { gain, gamma: 1.0 }
+    }
+
+    pub fn is_diagonal(&self) -> bool {
+        self.gamma == 1.0
+    }
+
+    /// チャンネル `c` の線形値 `v` を写す（上限で切らない）。
+    pub fn map(&self, c: usize, v: f64) -> f64 {
+        if self.is_diagonal() {
+            v * self.gain[c]
+        } else {
+            self.gain[c] * v.max(0.0).powf(self.gamma)
+        }
+    }
+
+    fn map3(&self, v: [f64; 3]) -> [f64; 3] {
+        [self.map(0, v[0]), self.map(1, v[1]), self.map(2, v[2])]
+    }
+}
+
+impl From<[f64; 3]> for Curve {
+    fn from(gain: [f64; 3]) -> Self {
+        Self::gain(gain)
+    }
+}
+
+/// 階調の写像を、背景の照合に使える形で持つ 2 枚の背景の色（線形）。
+///
+/// 対角ゲインなら背景の比（[`background_gain`]）だけで照合できるが、階調の写像は
+/// 明るさによって倍率が変わるので、背景の**値**が要る。使えなければ `None`。
+pub fn backgrounds(item: [u8; 3], reference: [u8; 3]) -> Option<([f64; 3], [f64; 3])> {
+    background_gain(item, reference)?;
+    let lut = srgb_linear_lut();
+    let lin = |p: [u8; 3]| p.map(|v| f64::from(lut[v as usize]));
+    Some((lin(item), lin(reference)))
+}
+
 /// 基準との突き合わせ。**数は丸めていない**（報告の側で丸める）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fit {
@@ -457,6 +519,18 @@ pub struct Fit {
     pub background_disagreement: Option<f64>,
     /// 突き合わせに使えた帯の数
     pub bands: usize,
+    /// 階調の写像の指数。対角ゲインの突き合わせ（[`fit`]）では 1.0
+    pub gamma: f64,
+}
+
+impl Fit {
+    /// 当てる写像。
+    pub fn curve(&self) -> Curve {
+        Curve {
+            gain: self.gain,
+            gamma: self.gamma,
+        }
+    }
 }
 
 /// 項目の署名を基準の署名へ突き合わせる。
@@ -465,9 +539,29 @@ pub struct Fit {
 pub fn fit(item: &Signature, reference: &Signature, background: Option<[f64; 3]>) -> Fit {
     let pairs = paired_bands(item, reference);
     let gain = log_median(&pairs);
+    summarize(
+        item,
+        &pairs,
+        Curve::gain(gain),
+        background.map(|bg| {
+            (0..3)
+                .map(|c| (gain[c] / bg[c]).log2().abs())
+                .fold(0f64, f64::max)
+        }),
+    )
+}
+
+/// 写像 `curve` で寄せたときの数を並べる。
+fn summarize(
+    item: &Signature,
+    pairs: &[([f64; 3], [f64; 3])],
+    curve: Curve,
+    background_disagreement: Option<f64>,
+) -> Fit {
+    let gain = curve.gain;
     let mean = item.mean();
-    let moved = [mean[0] * gain[0], mean[1] * gain[1], mean[2] * gain[2]];
-    let exposure_stops = if luminance(mean) > 0.0 {
+    let moved = curve.map3(mean);
+    let exposure_stops = if luminance(mean) > 0.0 && luminance(moved) > 0.0 {
         (luminance(moved) / luminance(mean)).log2()
     } else {
         0.0
@@ -477,22 +571,98 @@ pub fn fit(item: &Signature, reference: &Signature, background: Option<[f64; 3]>
         .fold((f64::INFINITY, 0f64), |(lo, hi), &g| (lo.min(g), hi.max(g)));
     // 平均色は共通の順位の区間で取る（帯は等分なので、帯の平均の平均がそれになる）。
     // 署名ごとの全体の平均を使うと、片方だけ飛んだ分がそのまま色差に見える
-    let means = mean_pair(&pairs);
+    let means = mean_pair(pairs);
+    let identity = Curve::gain([1.0; 3]);
     Fit {
         gain,
         exposure_stops,
         cast: hi / lo,
-        delta_e_before: band_delta_e(&means, [1.0; 3]),
-        delta_e_after: band_delta_e(&means, gain),
-        residual_before: band_delta_e(&pairs, [1.0; 3]),
-        residual: band_delta_e(&pairs, gain),
-        background_disagreement: background.map(|bg| {
-            (0..3)
-                .map(|c| (gain[c] / bg[c]).log2().abs())
-                .fold(0f64, f64::max)
-        }),
+        delta_e_before: band_delta_e(&means, identity),
+        delta_e_after: band_delta_e(&means, curve),
+        residual_before: band_delta_e(pairs, identity),
+        residual: band_delta_e(pairs, curve),
+        background_disagreement,
         bands: pairs.len(),
+        gamma: curve.gamma,
     }
+}
+
+/// 階調の違い（明るさで倍率が変わる差）まで含めて突き合わせる。
+///
+/// 写像は [`Curve`]（`基準 ≈ gain[c] × 項目^gamma`）。`gamma` は帯ごとの対の対数を
+/// チャンネルごとに中心へ寄せてからまとめた最小二乗の傾き、`gain` は残りの対数の
+/// 中央値で決める。**背景の照合は、写像で背景の値を写した先と基準の背景との
+/// 食い違いで見る**（`backgrounds` は [`backgrounds`] の結果）。
+///
+/// 明るさの幅が狭い商品（帯の対数の幅が [`TONE_MIN_SPAN`] に届かない）では、
+/// 傾きが量子化の揺れしか語らないので `None`。
+pub fn fit_tone(
+    item: &Signature,
+    reference: &Signature,
+    backgrounds: Option<([f64; 3], [f64; 3])>,
+) -> Option<Fit> {
+    let pairs = paired_bands(item, reference);
+    let usable = |c: usize| -> Vec<(f64, f64)> {
+        pairs
+            .iter()
+            .filter(|(a, b)| a[c] >= MIN_LINEAR && b[c] >= MIN_LINEAR)
+            .map(|(a, b)| (a[c].ln(), b[c].ln()))
+            .collect()
+    };
+    let channels: [Vec<(f64, f64)>; 3] = std::array::from_fn(usable);
+    let (mut sxy, mut sxx) = (0f64, 0f64);
+    let mut span = 0f64;
+    for points in &channels {
+        if points.len() < pairs.len().div_ceil(2) || points.len() < 2 {
+            continue;
+        }
+        let n = points.len() as f64;
+        let mx = points.iter().map(|p| p.0).sum::<f64>() / n;
+        let my = points.iter().map(|p| p.1).sum::<f64>() / n;
+        for &(x, y) in points {
+            sxy += (x - mx) * (y - my);
+            sxx += (x - mx) * (x - mx);
+        }
+        let (lo, hi) = points
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+                (lo.min(p.0), hi.max(p.0))
+            });
+        span = span.max(hi - lo);
+    }
+    if span < TONE_MIN_SPAN || sxx <= 0.0 {
+        return None;
+    }
+    let gamma = sxy / sxx;
+    if !gamma.is_finite() || gamma <= 0.0 {
+        return None;
+    }
+    let mut g = [None; 3];
+    for (c, g) in g.iter_mut().enumerate() {
+        let points = &channels[c];
+        if points.len() < pairs.len().div_ceil(2) || points.is_empty() {
+            continue;
+        }
+        let mut logs: Vec<f64> = points.iter().map(|&(x, y)| y - gamma * x).collect();
+        logs.sort_by(f64::total_cmp);
+        let n = logs.len();
+        let median = if n % 2 == 1 {
+            logs[n / 2]
+        } else {
+            (logs[n / 2 - 1] + logs[n / 2]) / 2.0
+        };
+        *g = Some(median.exp());
+    }
+    let curve = Curve {
+        gain: fill_missing(g),
+        gamma,
+    };
+    let disagreement = backgrounds.map(|(item_bg, reference_bg)| {
+        (0..3)
+            .map(|c| (curve.map(c, item_bg[c]) / reference_bg[c]).log2().abs())
+            .fold(0f64, f64::max)
+    });
+    Some(summarize(item, &pairs, curve, disagreement))
 }
 
 /// 当てるかどうかの判断。
@@ -551,6 +721,140 @@ pub fn decide(fit: &Fit) -> Decision {
     Decision::Apply
 }
 
+/// 対角ゲインの突き合わせと階調の突き合わせから、当てる写像と判断を選ぶ。
+///
+/// **対角ゲインが先。** 当てる必要が無い、測れない、差が大きすぎる、背景が使えない
+/// のどれかなら、階調の突き合わせは見ない——そこは Phase 39 の判断のままである。
+/// 階調を試すのは、対角ゲインが当てられるとき、背景と食い違うとき、残差を減らせない
+/// ときの 3 つで、そのときも次をすべて満たす場合に限る（満たさなければ対角ゲインの
+/// 判断をそのまま返す）。
+///
+/// - `gamma` が [`TONE_GAMMA_RANGE`] の中で、1 から [`TONE_MIN_DEPARTURE`] 以上離れている
+/// - 帯の残差が対角ゲインの [`TONE_RESIDUAL_RATIO`] 倍以下に下がる
+/// - [`decide`] が同じ門（露出・色かぶり・背景との食い違い・残差）で `Apply` を返す
+pub fn choose(fit: &Fit, tone: Option<&Fit>) -> (Fit, Decision) {
+    let decision = decide(fit);
+    if !matches!(
+        decision,
+        Decision::Apply | Decision::BackgroundDisagrees | Decision::PoorFit
+    ) {
+        return (fit.clone(), decision);
+    }
+    let Some(tone) = tone else {
+        return (fit.clone(), decision);
+    };
+    let (lo, hi) = TONE_GAMMA_RANGE;
+    let accepted = (lo..=hi).contains(&tone.gamma)
+        && (tone.gamma - 1.0).abs() >= TONE_MIN_DEPARTURE
+        && tone.residual <= fit.residual * TONE_RESIDUAL_RATIO
+        && decide(tone) == Decision::Apply;
+    if accepted {
+        (tone.clone(), Decision::Apply)
+    } else {
+        (fit.clone(), decision)
+    }
+}
+
+/// 基準の候補 1 つ: 商品の署名と、推定した背景の色（測れなければ `None`）。
+pub type Probe<'a> = (&'a Signature, Option<[u8; 3]>);
+
+/// 自動で選んだ色の基準（[`pick_reference`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pick {
+    /// 基準にする項目の番号
+    pub index: usize,
+    /// この項目を基準にしたとき、寄せられる（または寄せる必要が無い）と見込んだ
+    /// ほかの項目の数
+    pub compatible: usize,
+    /// 見込みを測れた項目の数（選んだ項目を含む）
+    pub measured: usize,
+    /// どの候補にも寄せられる項目が 1 つも無く、真ん中を決められなかったので、
+    /// 測れた中で先頭の項目に落とした
+    pub fallback: bool,
+}
+
+/// 項目ごとの署名と背景の色から、色の基準にする項目を選ぶ。
+///
+/// 候補ごとに、ほかの全項目をその候補へ突き合わせ（[`fit`] と [`fit_tone`] を
+/// [`choose`] で選ぶ、実際に当てるときと同じ門）、次の順で比べる。
+///
+/// 1. 寄せられる（`Apply`）か寄せる必要が無い（`NoChange`）項目が多い
+/// 2. ほかの項目との色差（ΔE76）の和が小さい——セットの真ん中にいる
+/// 3. 先に並んでいる
+///
+/// **色違いの 1 枚や外れた露出の 1 枚は、1 で落ちるか 2 で負ける。** 和を取るのは
+/// 測れた項目すべてで、寄せられない項目も含める（外れ値の候補はそこで大きくなる）。
+/// 候補ごとの計算は独立で、並べ替えずに番号順に比べるので、スレッド数に依らない。
+///
+/// **どの候補を基準にしても寄せられる項目が 1 つも無いなら、測れた中で先頭の項目を
+/// 返す**（`fallback`）。全点が互いに色違いのセットに「真ん中」は無く、色差の和で
+/// 選ぶと並べ方と無関係な 1 枚が基準になる——先頭のほうが利用者に読める。
+///
+/// 測れた項目が 1 つも無ければ `None`。
+pub fn pick_reference(probes: &[Option<Probe<'_>>]) -> Option<Pick> {
+    use rayon::prelude::*;
+    let measured = probes.iter().filter(|p| p.is_some()).count();
+    let scores: Vec<Option<(usize, f64)>> = (0..probes.len())
+        .into_par_iter()
+        .map(|r| {
+            let (reference, reference_bg) = probes[r]?;
+            let (mut compatible, mut distance) = (0usize, 0f64);
+            for (i, probe) in probes.iter().enumerate() {
+                let Some((item, item_bg)) = *probe else {
+                    continue;
+                };
+                if i == r {
+                    continue;
+                }
+                let pair = item_bg.zip(reference_bg);
+                let diagonal = fit(
+                    item,
+                    reference,
+                    pair.and_then(|(a, b)| background_gain(a, b)),
+                );
+                let tone = fit_tone(item, reference, pair.and_then(|(a, b)| backgrounds(a, b)));
+                let (chosen, decision) = choose(&diagonal, tone.as_ref());
+                if matches!(decision, Decision::Apply | Decision::NoChange) {
+                    compatible += 1;
+                }
+                if chosen.bands > 0 {
+                    distance += chosen.delta_e_before;
+                }
+            }
+            Some((compatible, distance))
+        })
+        .collect();
+    let mut best: Option<(usize, usize, f64)> = None;
+    for (index, score) in scores.into_iter().enumerate() {
+        let Some((compatible, distance)) = score else {
+            continue;
+        };
+        let better = match best {
+            None => true,
+            Some((_, c, d)) => compatible > c || (compatible == c && distance < d),
+        };
+        if better {
+            best = Some((index, compatible, distance));
+        }
+    }
+    let (index, compatible, _) = best?;
+    if compatible == 0 {
+        let first = probes.iter().position(Option::is_some)?;
+        return Some(Pick {
+            index: first,
+            compatible: 0,
+            measured,
+            fallback: true,
+        });
+    }
+    Some(Pick {
+        index,
+        compatible,
+        measured,
+        fallback: false,
+    })
+}
+
 /// ゲインの 256 通りの行き先（`color::normalize` の `GainTable` と同じ作り）。
 struct GainTable {
     value: [[u8; 256]; 3],
@@ -559,16 +863,21 @@ struct GainTable {
 }
 
 impl GainTable {
-    fn build(gain: [f64; 3]) -> Self {
+    fn build(curve: Curve) -> Self {
         let lut = srgb_linear_lut();
         let mut table = Self {
             value: [[0; 256]; 3],
             clips: [[false; 256]; 3],
         };
-        for (c, &g) in gain.iter().enumerate() {
-            let g = g as f32;
+        for c in 0..3 {
+            let g = curve.gain[c] as f32;
             for (v, &base) in lut.iter().enumerate() {
-                let linear = base * g;
+                // 対角ゲインは Phase 39 と同じ f32 の積で作る（出力のバイト列を変えない）
+                let linear = if curve.is_diagonal() {
+                    base * g
+                } else {
+                    curve.map(c, f64::from(base)) as f32
+                };
                 table.value[c][v] = linear_to_srgb_u8(linear);
                 table.clips[c][v] = v < 255 && linear > 1.0;
             }
@@ -590,8 +899,8 @@ impl GainTable {
 }
 
 /// `gain` が 8bit の上で画素を 1 つも動かさないか。
-pub fn is_identity(gain: [f64; 3]) -> bool {
-    GainTable::build(gain).is_identity()
+pub fn is_identity(curve: impl Into<Curve>) -> bool {
+    GainTable::build(curve.into()).is_identity()
 }
 
 /// `gain` を当てたときの白飛び。どちらも署名と同じ画素（商品の中まで不透明な画素）
@@ -605,8 +914,8 @@ pub struct Clip {
 }
 
 /// `gain` を当てたら、白飛びがどれだけ増えるか。画素は動かさない。
-pub fn clip_ratio(image: &RgbaImage, gain: [f64; 3]) -> Clip {
-    let table = GainTable::build(gain);
+pub fn clip_ratio(image: &RgbaImage, curve: impl Into<Curve>) -> Clip {
+    let table = GainTable::build(curve.into());
     let (mut new, mut blown, mut total) = (0u64, 0u64, 0u64);
     for_each_solid(image, |_, _, p| {
         total += 1;
@@ -640,8 +949,8 @@ pub fn would_clip(clip: Clip, reference_blown: f64) -> bool {
 }
 
 /// ゲインを当てる。**アルファは触らない。** 完全に透明な画素は動かさない。
-pub fn apply(image: &mut RgbaImage, gain: [f64; 3]) {
-    let table = GainTable::build(gain);
+pub fn apply(image: &mut RgbaImage, curve: impl Into<Curve>) {
+    let table = GainTable::build(curve.into());
     for p in image.pixels_mut() {
         if p[3] == 0 {
             continue;
@@ -968,5 +1277,104 @@ mod tests {
     fn the_signature_is_deterministic() {
         let img = product(TEAL, [1.1, 1.0, 0.9]);
         assert_eq!(measure(&img), measure(&img));
+    }
+
+    /// 線形光へ指数を掛けた商品（階調の違い）。`product` と同じ模様。
+    fn toned(colour: [f32; 3], gamma: f32) -> RgbaImage {
+        let mut img = product(colour, [1.0; 3]);
+        let lut = srgb_linear_lut();
+        for p in img.pixels_mut() {
+            if p[3] == 0 {
+                continue;
+            }
+            for c in 0..3 {
+                p[c] = linear_to_srgb_u8(lut[p[c] as usize].powf(gamma));
+            }
+        }
+        img
+    }
+
+    /// 階調の違いは、指数ごと突き合わせると背景とも合い、残差が下がる。
+    #[test]
+    fn a_tone_curve_is_recovered_and_chosen() {
+        let reference = product(TEAL, [1.0; 3]);
+        let paper = 0.5f64;
+        for gamma in [0.9f64, 1.1] {
+            let item = toned(TEAL, gamma as f32);
+            let (a, b) = (measure(&item).unwrap(), measure(&reference).unwrap());
+            // 背景にも同じ指数が掛かっている（撮影の側の違い）
+            let item_bg = paper.powf(gamma);
+            let diagonal = fit(&a, &b, Some([paper / item_bg; 3]));
+            let tone = fit_tone(&a, &b, Some(([item_bg; 3], [paper; 3]))).unwrap();
+            assert!((tone.gamma - 1.0 / gamma).abs() < 0.02, "{gamma}: {tone:?}");
+            assert!(
+                tone.residual < diagonal.residual / 2.0,
+                "{tone:?} {diagonal:?}"
+            );
+            assert!(
+                tone.background_disagreement.unwrap() < MAX_BACKGROUND_DISAGREEMENT / 2.0,
+                "{tone:?}"
+            );
+            let (chosen, decision) = choose(&diagonal, Some(&tone));
+            assert_eq!(decision, Decision::Apply, "{gamma}: {tone:?} {diagonal:?}");
+            assert_eq!(chosen.gamma, tone.gamma);
+        }
+    }
+
+    /// 露出だけの違いでは、階調の写像を採らない（指数が 1 から離れない）。
+    #[test]
+    fn an_exposure_difference_stays_diagonal() {
+        let reference = product(TEAL, [1.0; 3]);
+        let item = product(TEAL, [0.7; 3]);
+        let (a, b) = (measure(&item).unwrap(), measure(&reference).unwrap());
+        let bg = 1.0 / 0.7;
+        let diagonal = fit(&a, &b, Some([bg; 3]));
+        let tone = fit_tone(&a, &b, Some(([0.35; 3], [0.5; 3])));
+        let (chosen, decision) = choose(&diagonal, tone.as_ref());
+        assert_eq!(decision, Decision::Apply);
+        assert_eq!(chosen, diagonal);
+        assert_eq!(chosen.curve(), Curve::gain(diagonal.gain));
+    }
+
+    /// 背景の動かない色違いは、階調の写像でも背景と食い違う。
+    #[test]
+    fn a_tone_curve_does_not_excuse_a_different_product() {
+        let reference = product(TEAL, [1.0; 3]);
+        // 商品だけ濃い（背景は同じ）
+        let item = product(TEAL, [0.7; 3]);
+        let (a, b) = (measure(&item).unwrap(), measure(&reference).unwrap());
+        let diagonal = fit(&a, &b, Some([1.0; 3]));
+        let tone = fit_tone(&a, &b, Some(([0.5; 3], [0.5; 3])));
+        let (_, decision) = choose(&diagonal, tone.as_ref());
+        assert_eq!(decision, Decision::BackgroundDisagrees);
+    }
+
+    /// 真ん中の項目を選ぶ。色違いの 1 点と外れた露出の 1 点は選ばない。
+    #[test]
+    fn the_reference_is_the_middle_of_the_set() {
+        let paper = |k: f32| linear_to_srgb_u8(0.5 * k);
+        let items = [
+            (product([0.30, 0.10, 0.35], [1.0; 3]), 1.0f32),
+            (product(TEAL, [2.0; 3]), 2.0),
+            (product(TEAL, [1.0; 3]), 1.0),
+            (product(TEAL, [0.85; 3]), 0.85),
+            (product(TEAL, [1.15; 3]), 1.15),
+        ];
+        let signatures: Vec<Signature> = items.iter().map(|(i, _)| measure(i).unwrap()).collect();
+        let probes: Vec<Option<Probe<'_>>> = signatures
+            .iter()
+            .zip(&items)
+            .map(|(s, (_, k))| Some((s, Some([paper(*k); 3]))))
+            .collect();
+        let pick = pick_reference(&probes).unwrap();
+        assert_eq!(pick.index, 2, "{pick:?}");
+        assert!(!pick.fallback);
+        assert_eq!(pick.measured, 5);
+        // 測れない項目は候補から外れ、全点が無理なら先頭へ落ちる
+        let mut none: Vec<Option<Probe<'_>>> = vec![None; 2];
+        none.push(probes[0]);
+        let pick = pick_reference(&none).unwrap();
+        assert_eq!((pick.index, pick.fallback), (2, true));
+        assert_eq!(pick_reference(&[None, None]), None);
     }
 }

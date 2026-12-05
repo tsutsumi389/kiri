@@ -251,7 +251,7 @@ x broken.jpg  失敗
 | キー | 値 | 意味 |
 |---|---|---|
 | `set.match_color` | `off`（既定） / `measure` / `apply` | `measure` は測って報告するだけで画素を動かさない。`apply` は寄せてよいと判断できた項目だけを寄せる |
-| `set.color_reference` | 項目の `input` と同じ綴り | 基準にする項目。書かなければ **items の先頭** |
+| `set.color_reference` | 項目の `input` と同じ綴り / `auto` | 基準にする項目。書かないか `auto` なら **kiri がセットの真ん中の項目を選ぶ**（下の「基準の選び方」） |
 
 `align` と一緒に書いてもよいし、`match_color` だけでもよい（そのときは `canvas` も
 要らない）。**書かなければ結果 JSON も出力も 1 バイトも変わらない。**
@@ -260,11 +260,35 @@ x broken.jpg  失敗
   白へ飛んだ画素も黒へ潰れた画素も統計に入れない。背景は「寄せてよいか」の
   裏づけにだけ使う
 - **基準は 1 画素も動かさない。** 残りの項目へ掛けるのはチャンネルごとのゲイン
-  （線形光）だけで、階調のカーブや彩度は触らない。切り抜いた後、回転とキャンバスの
-  前に掛かる
+  （線形光）で、ゲインでは消えない階調の違い（トーンカーブ）があるときだけ、指数を
+  1 つ足した写像 `gain × v^γ` を掛ける（下の「階調の違い」）。彩度は触らない。
+  切り抜いた後、回転とキャンバスの前に掛かる
 - `--white-balance auto` / `--exposure auto`（[前処理](05-1-preprocess.md)）とは
   役が違う。あちらは**背景を物差しに 1 枚ずつ**絶対的に正し、こちらは**商品どうしを
   相対的に**揃える。両方書けば、正規化した後の画素を測って揃える
+
+### 基準の選び方
+
+`set.color_reference` を書かなければ、kiri が基準を選ぶ。**ほかの項目を最も多く寄せられ、
+ほかの項目との色差の和が最も小さい 1 点**——セットの真ん中にいる項目である。色違いの
+1 枚や、露出の外れた 1 枚が先頭にあっても、それを基準に全点を見送ったり、全点を
+その 1 枚へ引き寄せたりしない。
+
+- 選ぶための測定は**切り抜かずに**行う（全点を読み込んで背景を推定し、背景から遠い
+  画素を商品と見なして測る）。切り抜きは 1 度しか回らない。選んだ基準は本番の
+  切り抜きの後で測り直す
+- 全点が互いに色違いで、どの候補にも寄せられる項目が無いセットは、先頭を基準にする
+  （`reference_source: "first"`）
+- 先頭を基準にしたいなら、先頭の input を名指しする
+
+### 階調の違い
+
+露出と色温度の違いはチャンネルごとのゲインで消えるが、**階調（コントラスト、
+トーンカーブ）の違いは明るさによって要る倍率が変わる**ので消えない。ゲインが
+背景と食い違うか残差を残すとき、指数を足した写像 `v' = gain × v^γ`（線形光、γ は
+0.8〜1.25）が背景とも合い、残差を半分以下にするなら、そちらを当てる。当てた指数は
+`gamma` が返す（ゲインだけなら 1）。色違い・濃淡違いの商品は、この写像でも背景と
+食い違うので寄せない。測定は [Phase 41](../phases/22-phase-41.md) にある。
 
 ### 寄せない条件（`MATCH_COLOR_SKIPPED`）
 
@@ -275,7 +299,7 @@ x broken.jpg  失敗
 | `reason` | 何が起きたか | 次の一手 |
 |---|---|---|
 | `gain_out_of_range` | 要る補正が露出 ±1.25 段、色かぶり 1.75 倍を超える | 色違いならセット（spec）を分ける。同じ商品なら撮り直す |
-| `background_disagrees` | 商品が求める補正と、背景が求める補正が食い違う（log2 で 0.07 超）。色違い・濃淡違い・見えている面の違い | 同上。同じ商品なら `set.color_reference` で基準を選び直す |
+| `background_disagrees` | 商品が求める補正と、背景が求める補正が食い違う（log2 で 0.07 超。階調の写像でも合わない）。色違い・濃淡違い・見えている面の違い | 同上。同じ商品なら `set.color_reference` で基準を選び直す |
 | `background_unusable` | 背景が白く飛んでいる（253 以上）か暗すぎて、撮影条件の違いを裏づけられない | 背景を飛ばさずに撮った素材を使う |
 | `poor_fit` | ゲインを掛けても色差が減らない | 照明の質が違う。撮り直す |
 | `would_clip` | 寄せた後に白へ飛んでいる画素が、基準の飛びを 2% 超える | 明るいほうを基準にしない（`set.color_reference`） |
@@ -295,9 +319,11 @@ x broken.jpg  失敗
 "set": {
   "match_color": {
     "mode": "apply", "reference": "set/remote_red_a.png",
-    "measured": 6, "applied": 3, "skipped": 3, "mismatched": 2,
-    "delta_e_before": { "max": 31.6, "mean": 10.64 },
-    "delta_e_after":  { "max": 31.6, "mean": 7.32 }
+    "reference_source": "auto",
+    "reference_selection": { "compatible": 3, "measured": 8 },
+    "measured": 7, "applied": 3, "skipped": 4, "mismatched": 3,
+    "delta_e_before": { "max": 31.6, "mean": 9.47 },
+    "delta_e_after":  { "max": 31.6, "mean": 6.63 }
   }
 }
 ```
@@ -307,9 +333,12 @@ x broken.jpg  失敗
   "role": "item", "reference": "set/remote_red_a.png",
   "status": "applied", "reason": null,
   "delta_e_before": 4.47, "delta_e_after": 0.04,
-  "gain": [0.9119, 1.002, 1.1357], "exposure_stops": -0.0728,
-  "estimate": { "gain": [0.9119, 1.002, 1.1357], "exposure_stops": -0.0728, "cast": 1.2454,
-                "residual_before": 4.02, "residual": 0.11, "background_disagreement": 0.0083 },
+  "gain": [0.9119, 1.002, 1.1357], "gamma": 1.0, "exposure_stops": -0.0728,
+  "estimate": { "gain": [0.9119, 1.002, 1.1357], "gamma": 1.0, "exposure_stops": -0.0728,
+                "cast": 1.2454, "residual_before": 4.02, "residual": 0.11,
+                "background_disagreement": 0.0083,
+                "tone": { "gamma": 0.9973, "gain": [0.9076, 0.989, 1.1252], "residual": 0.09,
+                          "background_disagreement": 0.0126, "chosen": false } },
   "clipped_ratio": 0.0, "source_clipped_ratio": 0.0163,
   "shift": { "mean": 3.88, "p95": 6.0, "max": 28.38 }
 }
@@ -319,7 +348,12 @@ x broken.jpg  失敗
   `after` は**書き出す画素で測り直した値**である。`status` は `reference` /
   `applied` / `no_change`（差が 1.0 未満で直すものが無い） / `skipped` /
   `measured` / `not_measured`
-- `estimate` は当てたかどうかに関わらず出るので、見送られた理由を数で確かめられる
+- `estimate` は当てたかどうかに関わらず出るので、見送られた理由を数で確かめられる。
+  `estimate.tone` は階調の写像で突き合わせた結果で、`chosen` が `true` なら
+  `estimate` のほかの数もその写像のもの
+- `reference_source` は基準の出所（`specified` / `auto` / `first`）。`reference_selection`
+  は自動で選んだときの見込み（選んだ項目へ寄せられると見込んだ項目の数と、測れた数）で、
+  切り抜かずに測った値で数えたもの
 - `shift` は商品の画素が**読み込んだ画像から出力までに**どれだけ動いたか（画素ごとの
   ΔE76）。切り抜き（縁の色抜き）と色合わせの両方を含むので、基準でも 0 とは限らない
 - 色差が 2.0 を超えたまま残った項目には `SET_COLOR_MISMATCH` が出る（`measure` の
@@ -327,7 +361,8 @@ x broken.jpg  失敗
   `match_color_delta_e>2` を書く
 - 基準の項目が失敗したか測れなければ、色は測りも揃えもせず、実行全体に
   `SET_COLOR_NOT_MEASURED` が 1 つ出る（残りの項目は普通に処理する）
-- 基準を先に 1 枚処理し、残りを並列に回す。`--jobs` にもスレッド数にも結果は依らない
+- 基準を先に 1 枚処理し、残りを並列に回す（自動で選ぶときは、その前に全点を
+  切り抜かずに測る）。`--jobs` にもスレッド数にも結果は依らない
 
 **マニフェストは実行全体で 1 つ**なので、spec のキーではなく `kiri batch --manifest`
 で渡す。数百点が同じパスへ順に書けば、最後の 1 件だけが残る目録になってしまう。

@@ -558,6 +558,9 @@ pub struct MatchColorReport {
     pub delta_e_after: Option<f64>,
     /// 実際に掛けたゲイン（線形、RGB の順）。当てなかったなら (1,1,1)
     pub gain: [f64; 3],
+    /// 実際に当てた階調の写像の指数（`v' = gain × v^gamma`、線形光）。
+    /// 対角ゲインだけを当てたか、当てなかったなら 1
+    pub gamma: f64,
     /// 実際に動かした露出（段）。当てなかったなら 0
     pub exposure_stops: f64,
     /// 基準へ寄せるのに要ると見積もった量。**当てたかどうかに関わらず出る**
@@ -577,6 +580,8 @@ pub struct MatchColorReport {
 pub struct MatchColorEstimate {
     /// 見積もったゲイン（線形、RGB の順）
     pub gain: [f64; 3],
+    /// 見積もった写像の指数。対角ゲインなら 1（`tone.chosen` が true のときだけ 1 以外）
+    pub gamma: f64,
     /// ゲインが商品の輝度を動かす量（段）
     pub exposure_stops: f64,
     /// 色かぶりの強さ（チャンネルのゲインの最大 / 最小）
@@ -587,6 +592,22 @@ pub struct MatchColorEstimate {
     pub residual: f64,
     /// 商品のゲインと背景のゲインの食い違い（log2）。背景が飛んでいて使えなければ null
     pub background_disagreement: Option<f64>,
+    /// 階調の違いまで含めた突き合わせ（Phase 41）。商品の明るさの幅が狭くて
+    /// 指数が決まらなければ null
+    pub tone: Option<MatchColorTone>,
+}
+
+/// 階調の写像（`v' = gain × v^gamma`）で突き合わせた結果。**採ったかどうかに関わらず出る。**
+#[derive(Debug, Serialize)]
+pub struct MatchColorTone {
+    pub gamma: f64,
+    pub gain: [f64; 3],
+    /// 帯ごとの色差の平均の、写像を当てた後の見込み
+    pub residual: f64,
+    /// 写像で背景の色を写した先と、基準の背景との食い違い（log2）
+    pub background_disagreement: Option<f64>,
+    /// 対角ゲインの代わりにこちらを採ったか（`estimate` の数はこの写像のものになる）
+    pub chosen: bool,
 }
 
 /// 商品の中まで不透明な画素の、画素ごとの ΔE76。
@@ -1245,6 +1266,10 @@ pub struct SetColorReport {
     pub mode: &'static str,
     /// 基準の項目の `input`
     pub reference: String,
+    /// 基準の出所（`specified` / `auto` / `first`）
+    pub reference_source: &'static str,
+    /// 自動で選ぼうとしたときの見込み。`specified` と、1 点も測れなかった `first` では null
+    pub reference_selection: Option<ReferenceSelectionReport>,
     /// 基準と比べられた項目の数（基準そのものは数えない）
     pub measured: usize,
     /// 基準へ寄せた項目の数
@@ -1257,6 +1282,15 @@ pub struct SetColorReport {
     pub delta_e_before: SpreadReport,
     /// 同じ数の、揃えた後（`measure` では前と同じ）
     pub delta_e_after: SpreadReport,
+}
+
+/// 色の基準を自動で選んだときの見込み（切り抜かずに測った値で数えたもの）。
+#[derive(Debug, Serialize)]
+pub struct ReferenceSelectionReport {
+    /// 選んだ項目を基準にすると、寄せられるか寄せる必要が無いと見込んだほかの項目の数
+    pub compatible: usize,
+    /// 見込みを測れた項目の数（選んだ項目を含む）
+    pub measured: usize,
 }
 
 /// セット内のばらつき（基準との ΔE76）。比べられた項目が無ければどちらも 0。

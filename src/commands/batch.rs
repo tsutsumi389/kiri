@@ -13,6 +13,7 @@ use crate::cli::{
     BatchArgs, ColorOpts, CutoutArgs, OutputOpts, Polygon, RotateArg, SegmentOpts, parse_hex_color,
     parse_size,
 };
+use crate::color::match_color;
 use crate::color::normalize::NormalizeMode;
 use crate::commands::cutout::{ColourProbe, ColourTask};
 use crate::commands::{cutout, output};
@@ -26,8 +27,8 @@ use crate::image_io::derive::DeriveSpec;
 use crate::image_io::load;
 use crate::profile::{self, ExplicitOptions, PROFILE_NAMES};
 use crate::report::{
-    BatchItemReport, BatchReport, ErrorBody, ManifestItem, SCHEMA_VERSION, SetColorReport,
-    SetPlacementReport, SetReport, SpreadReport,
+    BatchItemReport, BatchReport, ErrorBody, ManifestItem, ReferenceSelectionReport,
+    SCHEMA_VERSION, SetColorReport, SetPlacementReport, SetReport, SpreadReport,
 };
 use crate::segment::SegmentMode;
 use crate::transform::reflect::ReflectMode;
@@ -119,11 +120,22 @@ pub fn run(args: &BatchArgs) -> Result<BatchReport> {
     // ので、その 1 回で書き出しまで済む。残りは基準の署名（8KB）を受け取って
     // 1 回ずつ通る——全点を 2 度切り抜くことも、切り抜いた画像を抱えることもしない。
     // 色を揃えない spec（`colour` が `None`）は、これまでと同じ 1 本の map を通る
-    let colour = spec.colour_plan();
+    let colour = spec.colour_plan().map(|(mode, index)| {
+        let choice = match index {
+            Some(index) => ReferenceChoice {
+                index,
+                source: "specified",
+                pick: None,
+            },
+            None => pick_reference(&spec, &base, pool.as_ref()),
+        };
+        (mode, choice)
+    });
     let mut colour_warnings = Vec::new();
-    let results: Vec<BatchItemReport> = match colour {
+    let results: Vec<BatchItemReport> = match colour.as_ref() {
         None => map_items(pool.as_ref(), &spec.items, |item| process(item, None).0),
-        Some((mode, index)) => {
+        Some(&(mode, ref choice)) => {
+            let index = choice.index;
             let reference_input = batch::resolve(&base, &spec.items[index].input)
                 .display()
                 .to_string();
@@ -207,7 +219,9 @@ pub fn run(args: &BatchArgs) -> Result<BatchReport> {
             })
             .count(),
     });
-    let match_color = colour.and_then(|(mode, _)| set_colour_report(mode, &results));
+    let match_color = colour
+        .as_ref()
+        .and_then(|(mode, choice)| set_colour_report(*mode, choice, &results));
     // 大きさも色も効かなかった実行では、`set` はキーごと現れない
     let set = (placement.is_some() || match_color.is_some()).then_some(SetReport {
         placement,
@@ -231,6 +245,54 @@ pub fn run(args: &BatchArgs) -> Result<BatchReport> {
         elapsed_ms: started.elapsed().as_millis(),
         results,
     })
+}
+
+/// 色の基準にする項目と、その出所。
+struct ReferenceChoice {
+    index: usize,
+    /// `specified`（`set.color_reference` で名指し）/ `auto`（kiri が選んだ）/
+    /// `first`（自動で選ぼうとしたが、測れなかったか、どの候補にも寄せられる項目が
+    /// 無く、先頭に落とした）
+    source: &'static str,
+    pick: Option<match_color::Pick>,
+}
+
+/// 色の基準を自動で選ぶ（`set.color_reference` を省いたか `"auto"`）。
+///
+/// **切り抜かずに測る**（[`cutout::colour_proxy`]）。全点を読み込んで背景を推定する
+/// 分だけ掛かるが、切り抜きは 1 度しか回らない。`--dry-run` でも走る（pass 1 と同じ規約）。
+fn pick_reference(
+    spec: &batch::BatchSpec,
+    base: &Path,
+    pool: Option<&rayon::ThreadPool>,
+) -> ReferenceChoice {
+    let probes: Vec<Option<ColourProbe>> = map_items(pool, &spec.items, |item| {
+        let input = batch::resolve(base, &item.input);
+        let output = batch::resolve(base, &item.output);
+        let settings = item.settings.merged_over(&spec.defaults);
+        let args = to_cutout_args(base, &input, &output, &settings, true, true).ok()?;
+        cutout::colour_proxy(&args)
+    });
+    let views: Vec<_> = probes
+        .iter()
+        .map(|p| p.as_ref().map(|p| (p.signature(), p.background())))
+        .collect();
+    let pick = match pool {
+        Some(pool) => pool.install(|| match_color::pick_reference(&views)),
+        None => match_color::pick_reference(&views),
+    };
+    match pick {
+        Some(pick) => ReferenceChoice {
+            index: pick.index,
+            source: if pick.fallback { "first" } else { "auto" },
+            pick: Some(pick),
+        },
+        None => ReferenceChoice {
+            index: 0,
+            source: "first",
+            pick: None,
+        },
+    }
 }
 
 /// 基準の項目を測れなかったことを、実行全体の警告として言う。
@@ -260,6 +322,7 @@ fn colour_not_measured(reference: &str, report: &BatchItemReport) -> Warning {
 /// **基準を測れなかった実行では `None`**（どの項目にも `match_color` が無い）。
 fn set_colour_report(
     mode: batch::MatchColor,
+    choice: &ReferenceChoice,
     results: &[BatchItemReport],
 ) -> Option<SetColorReport> {
     let blocks: Vec<&crate::report::MatchColorReport> = results
@@ -298,6 +361,11 @@ fn set_colour_report(
     Some(SetColorReport {
         mode: mode.as_str(),
         reference: reference.reference.clone(),
+        reference_source: choice.source,
+        reference_selection: choice.pick.map(|pick| ReferenceSelectionReport {
+            compatible: pick.compatible,
+            measured: pick.measured,
+        }),
         measured: items.iter().filter(|b| b.delta_e_before.is_some()).count(),
         applied: items.iter().filter(|b| b.status == "applied").count(),
         skipped: has(WarningCode::MatchColorSkipped),

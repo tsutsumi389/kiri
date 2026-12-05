@@ -2567,10 +2567,42 @@ fn fields() -> Vec<FieldEntry> {
             gates: None,
             summary: "基準にした項目の input",
             notes: Some(
-                "既定は items の先頭、set.color_reference を書けばその項目。\
-                 **基準の画素は 1 つも動かさない**——ほかの項目をここへ寄せる。\
-                 基準が読めないか商品の標本が足りなければ、どの項目も測れず \
+                "set.color_reference を書けばその項目、省くか auto と書けば kiri が選んだ項目\
+                 （出所は reference_source）。**基準の画素は 1 つも動かさない**——ほかの項目を\
+                 ここへ寄せる。基準が読めないか商品の標本が足りなければ、どの項目も測れず \
                  SET_COLOR_NOT_MEASURED が出る（このブロックは現れない）",
+            ),
+        },
+        FieldEntry {
+            path: "set.match_color.reference_source",
+            appears_in: vec!["batch"],
+            unit: "enum",
+            nullable: false,
+            null_means: None,
+            warns: vec![],
+            gates: None,
+            summary: "基準の出所（specified / auto / first）",
+            notes: Some(
+                "specified は set.color_reference で名指しした項目。auto は kiri が選んだ項目で、\
+                 ほかの項目を最も多く寄せられ、色差の和が最も小さい（セットの真ん中にいる）1 点。\
+                 first は自動で選ぼうとしたが、測れた項目が無いか、どの候補にも寄せられる項目が\
+                 無かったので先頭に落とした——**全点が互いに色違いのセット**である。\
+                 選ぶための測定は切り抜かずに行う（全点を読み込んで背景を推定する分だけ掛かる）",
+            ),
+        },
+        FieldEntry {
+            path: "set.match_color.reference_selection",
+            appears_in: vec!["batch"],
+            unit: "list",
+            nullable: true,
+            null_means: Some("基準を名指しした（specified）か、1 点も測れなかった"),
+            warns: vec![],
+            gates: None,
+            summary: "自動で選んだときの見込み（{compatible, measured}）",
+            notes: Some(
+                "compatible は選んだ項目を基準にすると寄せられる（か寄せる必要が無い）と\
+                 見込んだほかの項目の数、measured は見込みを測れた項目の数（選んだ項目を含む）。\
+                 **切り抜かずに測った値で数えたもの**で、実際に寄せた数は applied が言う",
             ),
         },
         FieldEntry {
@@ -2729,6 +2761,21 @@ fn fields() -> Vec<FieldEntry> {
             ),
         },
         FieldEntry {
+            path: "results[].result.match_color.gamma",
+            appears_in: vec!["batch"],
+            unit: "factor",
+            nullable: false,
+            null_means: None,
+            warns: vec![],
+            gates: None,
+            summary: "実際に当てた階調の写像の指数（v' = gain × v^gamma、線形光）。対角ゲインだけか、当てなかったなら 1",
+            notes: Some(
+                "階調（トーンカーブ）の違いは対角ゲインでは消えない。対角ゲインが背景と食い違うか\
+                 残差を残すとき、指数を足した写像が背景とも合い、残差を半分以下にするなら\
+                 そちらを当てる（estimate.tone.chosen が true）。指数は 0.8〜1.25 の範囲だけを受ける",
+            ),
+        },
+        FieldEntry {
             path: "results[].result.match_color.estimate",
             appears_in: vec!["batch"],
             unit: "list",
@@ -2738,7 +2785,9 @@ fn fields() -> Vec<FieldEntry> {
             gates: None,
             summary: "基準へ寄せるのに要ると見積もった量と、当ててよいかの判断の材料",
             notes: Some(
-                "{gain, exposure_stops, cast, residual_before, residual, background_disagreement}。\
+                "{gain, gamma, exposure_stops, cast, residual_before, residual, background_disagreement, tone}。\
+                 tone は階調の写像で突き合わせた結果（{gamma, gain, residual, background_disagreement, \
+                 chosen}）で、chosen が true ならほかの数はこの写像のもの。\
                  **当てたかどうかに関わらず出る**ので、見送られた理由を数で確かめられる。\
                  background_disagreement は商品のゲインと背景のゲインの食い違い（log2）で、\
                  これがしきい値を超えると background_disagrees になる",

@@ -4,6 +4,7 @@ pub mod convert;
 pub mod cutout;
 pub mod info;
 pub mod lint;
+pub mod lint_batch;
 pub mod model;
 pub mod output;
 pub mod resize;

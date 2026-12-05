@@ -1360,6 +1360,62 @@ pub struct LintReport {
     pub warnings: Vec<Warning>,
 }
 
+/// `kiri lint` に 2 つ以上の入力かディレクトリを渡したときの結果。
+///
+/// **語彙は `BatchReport` から借りる。** `total` / `succeeded` / `failed` /
+/// `rejected` / `with_warnings` と項目の `status` は、綴りも定義も batch と同じで
+/// ある——同じ問い（この束の中で人が見るべきものはどれか）に 2 つの形を持たせない。
+/// 項目の `result` は 1 枚の `kiri lint` が返す `LintReport` そのものである。
+///
+/// **所要時間を持たない。** 1 枚の `LintReport` も持っておらず、同じ入力を
+/// 2 回検査した結果がバイト列として一致することを、束ねても崩さない
+#[derive(Debug, Serialize)]
+pub struct LintBatchReport {
+    /// 契約の版。`SCHEMA_VERSION` を参照
+    pub schema_version: u32,
+    /// 照らした規格。項目すべてに共通する
+    pub profile: ProfileRef,
+    pub total: usize,
+    /// 検査が成立した件数。**不合格（`rejected`）もここに数える**（batch と同じ）
+    pub succeeded: usize,
+    /// 読めない・辿れないファイルの件数。`status` が `"error"` の項目
+    pub failed: usize,
+    /// 検査が成立して、規格を満たさなかった件数
+    pub rejected: usize,
+    /// 検査が成立して、警告が付いた件数
+    pub with_warnings: usize,
+    /// 規格が規定する条件ごとの内訳。**読めなかった項目はどれにも数えない。**
+    /// 並びは `commands::lint::Check::ALL` の順で決定的
+    pub checks: Vec<LintCheckTally>,
+    /// 入力の順（ディレクトリの中は名前のバイト順）。`--jobs` に依らない
+    pub results: Vec<LintItemReport>,
+}
+
+/// 1 つの条件について、各 `status` を何件が取ったか。
+#[derive(Debug, Serialize)]
+pub struct LintCheckTally {
+    /// `commands::lint::Check::as_str` の綴り（`checks[].name` と同じ）
+    pub name: &'static str,
+    pub pass: usize,
+    pub fail: usize,
+    pub unmeasurable: usize,
+    pub skipped: usize,
+}
+
+/// 束の中の 1 件。形は `BatchItemReport` から `output` を除いたものである
+/// （lint は何も書かない）。
+#[derive(Debug, Serialize)]
+pub struct LintItemReport {
+    pub input: String,
+    /// `"ok"` / `"rejected"` / `"error"`。**`rejected` も検査としては成功**
+    /// している（`result` は通常どおり入る）
+    pub status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<LintReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<ErrorBody>,
+}
+
 /// 1 つの条件とその判定。
 ///
 /// **キーは常に出し、当てはまらないところは `null`。** 省くと「条件が無い」と

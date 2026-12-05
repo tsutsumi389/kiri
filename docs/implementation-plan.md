@@ -310,3 +310,4 @@ test / MSRV を GitHub Actions へ移した。**新規のコードは無い**—
 | 18 | Phase 37: `--optimize` の候補をまたいで下ごしらえを使い回す | [18-phase-37.md](phases/18-phase-37.md) |
 | 19 | Phase 38: 素材の出来を測る（画質ゲート: ボケ・実効解像度・JPEG のブロック） | [19-phase-38.md](phases/19-phase-38.md) |
 | 20 | Phase 39: セット内の色と露出を揃える（`set.match_color`） | [20-phase-39.md](phases/20-phase-39.md) |
+| 21 | Phase 40: カタログをまとめて検査する（`kiri lint` の一括実行） | [21-phase-40.md](phases/21-phase-40.md) |

@@ -12,14 +12,15 @@ use serde::Serialize;
 
 use kiri::cli::{Cli, Command};
 use kiri::commands;
+use kiri::commands::lint_batch::Outcome;
 use kiri::compliance;
 use kiri::cutout::subject::TILT_SHAPE_MIN_FILL;
 use kiri::cutout::{Confidence, OptimizeFixed, bbox_argument};
 use kiri::error::{Error, ErrorCode, ErrorKind, Result};
 use kiri::report::{
     BackgroundReport, BatchReport, ComplianceReport, ComposeReport, CutoutReport, ErrorReport,
-    InfoReport, LintReport, ModelReport, OptimizeReport, ProcessReport, RotateReport, SchemaReport,
-    SegmentReport, SettingsReport, SubjectReport,
+    InfoReport, LintBatchReport, LintReport, ModelReport, OptimizeReport, ProcessReport,
+    RotateReport, SchemaReport, SegmentReport, SettingsReport, SubjectReport,
 };
 use kiri::warning::Warning;
 
@@ -127,17 +128,29 @@ fn dispatch(cli: &Cli) -> Result<i32> {
                 return Ok(ErrorKind::Compliance.exit_code());
             }
         }
-        Command::Lint(args) => {
-            let report = commands::lint::run(args)?;
-            emit(cli.json, &report, print_lint)?;
-            // **`Err` 経路を通さない。** 検査は成功していて、対象のファイルも
-            // そのままある。`ProfileViolation` を `Error::new` で作ると
-            // `debug_assert!` で panic する設計になっている（exit 5 の code は
-            // `ErrorBody` にならない）ので、名乗りは `LintReport.code` で行う
-            if !report.passed {
-                return Ok(ErrorKind::Compliance.exit_code());
+        Command::Lint(args) => match commands::lint_batch::run(args)? {
+            Outcome::One(report) => {
+                emit(cli.json, report.as_ref(), print_lint)?;
+                // **`Err` 経路を通さない。** 検査は成功していて、対象のファイルも
+                // そのままある。`ProfileViolation` を `Error::new` で作ると
+                // `debug_assert!` で panic する設計になっている（exit 5 の code は
+                // `ErrorBody` にならない）ので、名乗りは `LintReport.code` で行う
+                if !report.passed {
+                    return Ok(ErrorKind::Compliance.exit_code());
+                }
             }
-        }
+            Outcome::Many(report) => {
+                emit(cli.json, &report, print_lint_batch)?;
+                // **4 が 5 に優先する**（batch と同じ）。読めないファイルがある
+                // ことが番号から消えないようにする
+                if report.failed > 0 {
+                    return Ok(ErrorKind::Processing.exit_code());
+                }
+                if report.rejected > 0 {
+                    return Ok(ErrorKind::Compliance.exit_code());
+                }
+            }
+        },
         Command::Model(args) => emit(
             cli.json,
             &commands::model::run(&args.command)?,
@@ -819,6 +832,61 @@ fn print_lint(report: &LintReport) {
         println!("  code      {}", code.as_str());
     }
     print_warnings(&report.warnings);
+}
+
+/// `kiri lint` の束を人間向けに出す。
+///
+/// **1 件 1 行。** 数百点を並べるので、通った条件は畳み、落ちた条件の名前だけを
+/// 行に添える（中身は `--json` の `results[].result.checks[]` にある）。印は
+/// batch と同じで、`R` は規格に触れた、`E` は読めなかった、`!` は警告が付いた
+fn print_lint_batch(report: &LintBatchReport) {
+    for item in &report.results {
+        match (&item.result, &item.error) {
+            (Some(r), _) => {
+                let mark = match (r.passed, r.warnings.is_empty()) {
+                    (false, _) => "R",
+                    (true, true) => " ",
+                    (true, false) => "!",
+                };
+                let failing: Vec<String> = r
+                    .checks
+                    .iter()
+                    .filter(|c| c.status != compliance::PASS)
+                    .map(|c| format!("{}={}", c.name, c.status))
+                    .collect();
+                if failing.is_empty() {
+                    println!("{mark} {}", item.input);
+                } else {
+                    println!("{mark} {}  {}", item.input, failing.join(" "));
+                }
+            }
+            (None, Some(e)) => println!("E {}  {}: {}", item.input, e.code.as_str(), e.message),
+            (None, None) => println!("E {}", item.input),
+        }
+    }
+    println!(
+        "\n規格 {} ({})  {} 件: 合格 {} / 不合格 {} / 読めない {}  (警告つき {})",
+        report.profile.name,
+        report.profile.revision,
+        report.total,
+        report.succeeded - report.rejected,
+        report.rejected,
+        report.failed,
+        report.with_warnings
+    );
+    for tally in &report.checks {
+        let mut parts = vec![format!("pass {}", tally.pass)];
+        for (n, label) in [
+            (tally.fail, "fail"),
+            (tally.unmeasurable, "unmeasurable"),
+            (tally.skipped, "skipped"),
+        ] {
+            if n > 0 {
+                parts.push(format!("{label} {n}"));
+            }
+        }
+        println!("  {:<13} {}", tally.name, parts.join(" / "));
+    }
 }
 
 /// 判定の印。3 通りに分ける。`-` は「見ていない」で、`x` の

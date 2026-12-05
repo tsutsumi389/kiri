@@ -172,6 +172,72 @@ $ kiri lint product_amazon.jpg --profile amazon --json
 （[exit code](../../README.md#exit-code)）。引数の誤り（`--profile` の綴り違いや指定漏れ）は
 exit 2、読めない・辿れないファイルは exit 3 である。
 
+## まとめて検査する
+
+ファイルとディレクトリをいくつでも並べられる。カタログのフォルダを規格の改訂に照らし
+直す、外注先から届いたフォルダを受け入れ前に見る、といった使い方のためで、
+**判定は 1 枚のときと 1 つも変わらない**（設計は [Phase 40](../phases/21-phase-40.md)）。
+
+```
+$ kiri lint catalog/ --profile amazon
+  catalog/bag.jpg
+R catalog/mug.png  background=fail fill_ratio=fail
+! catalog/remote.jpg
+E catalog/scan.jpg  UNSUPPORTED_FORMAT: ...
+
+規格 amazon (2026-09)  4 件: 合格 2 / 不合格 1 / 読めない 1  (警告つき 1)
+  format        pass 3
+  longest_side  pass 3
+  alpha         pass 3
+  color_space   pass 3
+  background    pass 2 / fail 1
+  fill_ratio    pass 2 / fail 1
+```
+
+- **結果の形は引数の書き方で決まる。** 位置引数が 1 つで、それがディレクトリで
+  なければ、これまでどおり 1 枚の結果（上の `LintReport`）が返る。2 つ以上か
+  ディレクトリを渡すと束の形になる。**ディレクトリの中身が 1 枚でも束の形**である
+  ——中身の数で形が変わると、同じコマンドを回し続ける呼び出し側がそこで壊れる
+- ディレクトリからは拡張子が `jpg` / `jpeg` / `png` / `webp` / `avif` のファイルだけを、
+  名前のバイト順に拾う（大文字小文字は問わない。`.` で始まる名前は拾わない）。
+  既定は直下だけで、`--recursive` で下の階層も辿る（リンクのディレクトリは辿らない）。
+  **名指ししたファイルは拡張子に関わらず検査する**
+- `--jobs` は同時に検査する枚数（0 で CPU 数）。変えても結果は 1 バイトも変わらない
+
+```json
+$ kiri lint catalog/ --profile amazon --json
+{
+  "schema_version": 2,
+  "profile": { "name": "amazon", "revision": "2026-09" },
+  "total": 4,
+  "succeeded": 3,
+  "failed": 1,
+  "rejected": 1,
+  "with_warnings": 1,
+  "checks": [
+    { "name": "format", "pass": 3, "fail": 0, "unmeasurable": 0, "skipped": 0 },
+    ...
+  ],
+  "results": [
+    { "input": "catalog/bag.jpg", "status": "ok", "result": { ... } },
+    { "input": "catalog/scan.jpg", "status": "error",
+      "error": { "code": "UNSUPPORTED_FORMAT", "message": "...", "hint": "..." } },
+    ...
+  ]
+}
+```
+
+- **語彙は [batch](06-batch.md) と同じ。** `succeeded` は検査が成立した件数で、
+  不合格（`rejected`）もそこに数える。`failed` は読めない・辿れないファイル。
+  `results[].status` は `ok` / `rejected` / `error` で、`result` は 1 枚の
+  `kiri lint --json` が返すものそのものである
+- `checks[]` は規格が規定する条件ごとの件数。**読めなかった項目はどれにも数えない**
+- 終了コードも batch と同じで、読めないファイルが 1 つでもあれば **4**、
+  そうでなく不合格があれば **5**、全部合格なら 0
+- **1 枚の失敗では止まらないが、列挙の失敗では止まる。** ディレクトリを読めなければ
+  `INPUT_UNREADABLE`、画像が 1 枚も見つからなければ `NO_IMAGES_FOUND`（どちらも exit 3、
+  束は返らない）。何も見ていないのに「0 件、全部合格」と答えないためである
+
 ## 素材の出来は警告だけ
 
 画素を読める形式（JPEG / PNG / WebP）では、完成品の出来も `cutout` と同じ指標と

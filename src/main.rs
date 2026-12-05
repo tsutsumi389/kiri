@@ -24,19 +24,21 @@ use kiri::report::{
 };
 use kiri::warning::Warning;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod large_alloc;
 
 /// 大きな確保は OS へ直接返す。macOS の malloc は解放した大きな塊を抱えた
-/// ままにするので、24.5MP の切り抜きでピーク RSS が生きている量の 2 倍を超える
-/// （`large_alloc` の doc）。**ライブラリには置かない**——どのアロケータで
+/// ままにするので、24.5MP の切り抜きでピーク RSS が生きている量の 2 倍を超える。
+/// Linux の glibc も、`mmap` へ回す境目が動いて 1〜32MB の作業域をアリーナに
+/// 抱えるので、ピーク RSS が 1〜3 割大きくなる（`large_alloc` の doc）。
+/// **ライブラリには置かない**——どのアロケータで
 /// 動かすかは、組み込む側のプログラムが決めることである
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[global_allocator]
 static GLOBAL: large_alloc::LargeAlloc = large_alloc::LargeAlloc;
 
 fn main() -> ExitCode {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     kiri::memory::set_trim(large_alloc::trim);
     let cli = parse();
     match dispatch(&cli) {

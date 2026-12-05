@@ -104,9 +104,10 @@ ttf-parser = { version = "0.25.1", default-features = false, features = ["std", 
 # 大きな確保を `mmap` / `munmap` へ直接回すためだけに引く（`src/large_alloc.rs`）。
 #
 # **新しく木に入るものは無い。** `memmap2`（resvg）と `rav1e`（ravif）が既に
-# 同じ版を引いている。macOS に限るのは、malloc が解放した大きな塊を手放さない
-# 山を測ったのが macOS だけだからである（Phase 36）
-[target.'cfg(target_os = "macos")'.dependencies]
+# 同じ版を引いている。macOS と Linux に限るのは、解放した大きな塊が RSS に
+# 積もる山を測ったのがこの 2 つだけだからである（macOS は Phase 36、Linux の
+# glibc は Phase 42）
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 libc = "0.2.189"
 
 [dev-dependencies]

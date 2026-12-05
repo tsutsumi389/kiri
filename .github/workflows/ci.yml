@@ -156,11 +156,11 @@ jobs:
       - run: cargo clean --profile ci-test -p kiri
 
   macos:
-    # **大きな確保のアロケータ（src/large_alloc.rs）は macOS でしか建たない。**
-    # 他のジョブはすべて ubuntu で走るので、ここが無いとアロケータの試験も
-    # clippy も 1 度も回らない（Phase 36）。回すのはアロケータの単体試験と
-    # clippy だけにする——切り抜きの試験は ubuntu の test ジョブが見ており、
-    # macOS で全部を回し直しても守るものが増えない。
+    # **大きな確保のアロケータ（src/large_alloc.rs）は macOS と Linux で建つ。**
+    # Linux の側は ubuntu の test / clippy ジョブが回す（Phase 42）が、macOS の
+    # malloc の上で動くのはここだけである（Phase 36）。回すのはアロケータの
+    # 単体試験と clippy だけにする——切り抜きの試験は ubuntu の test ジョブが
+    # 見ており、macOS で全部を回し直しても守るものが増えない。
     #
     # aarch64 なので nasm は要らない（rav1e の asm は x86_64 だけ）。
     name: macos (large_alloc)

@@ -3,11 +3,12 @@
 //! 正解つき実写ベンチ（`out/bench` の `<name>.png` と `<name>.alpha.png`）から、
 //! 「同じ商品を別の条件で撮った版」と「色違いの別商品に見立てた版」を**決定的に**
 //! 作り、補正の手法ごとの残差（ΔE）と、門が両者を分けるかを並べる。素材は大きいので
-//! リポジトリには入れない。docs/phases/20-phase-39.md の表はこれの出力である。
+//! リポジトリには入れない。docs/phases/20-phase-39.md と 22-phase-41.md の表はこれの出力である。
 //!
 //! ```text
 //! cargo run --release --example match_color_bench -- /path/to/out/bench            # 手法の比較
 //! cargo run --release --example match_color_bench -- /path/to/out/bench --gates    # 門の掃引
+//! cargo run --release --example match_color_bench -- /path/to/out/bench --gates --tone  # 階調の写像（Phase 41）
 //! cargo run --release --example match_color_bench -- /path/to/out/bench --write /tmp/set
 //! ```
 //!
@@ -307,7 +308,7 @@ fn median3(v: &[[f32; 3]]) -> [f64; 3] {
     out
 }
 
-fn apply_gain(cut: &RgbaImage, g: [f64; 3]) -> RgbaImage {
+fn apply_gain(cut: &RgbaImage, g: impl Into<mc::Curve>) -> RgbaImage {
     let mut out = cut.clone();
     mc::apply(&mut out, g);
     out
@@ -532,6 +533,48 @@ fn gate_row(kind: &str, name: &str, variant: &str, shot: &Shot, base: &Shot, tru
     };
     let fit = mc::fit(&a, &b, bg);
     let decision = mc::decide(&fit);
+    if std::env::args().any(|a| a == "--tone") {
+        let backgrounds = if std::env::args().any(|a| a == "--no-background") {
+            None
+        } else {
+            mc::backgrounds(border_median(shot), border_median(base))
+        };
+        let tone = mc::fit_tone(&a, &b, backgrounds);
+        let chosen = mc::choose(&fit, tone.as_ref());
+        let harm = truth.map(|t| {
+            let fixed = apply_gain(&cut, chosen.0.curve());
+            (
+                pixel_delta_e(&cut, &t.cut(), &t.alpha),
+                pixel_delta_e(&fixed, &t.cut(), &t.alpha),
+            )
+        });
+        println!(
+            "| {kind} | {name} | {variant} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            decision.as_str(),
+            tone.as_ref()
+                .map_or("-".into(), |t| format!("{:.3}", t.gamma)),
+            tone.as_ref()
+                .map_or("-".into(), |t| format!("{:+.2}", t.exposure_stops)),
+            tone.as_ref().map_or("-".into(), |t| format!(
+                "{} → {}",
+                fmt(t.residual_before),
+                fmt(t.residual)
+            )),
+            fmt(fit.residual),
+            tone.as_ref()
+                .and_then(|t| t.background_disagreement)
+                .map_or("-".into(), |v| format!("{v:.3}")),
+            harm.map_or("-".into(), |h| fmt(h.0)),
+            harm.map_or("-".into(), |h| fmt(h.1)),
+            if chosen.0.gamma == 1.0 {
+                "gain"
+            } else {
+                "tone"
+            },
+            chosen.1.as_str(),
+        );
+        return;
+    }
     // 当てたときの、正解との画素ごとの ΔE（色違いの版には正解が無い）
     let harm = truth.map(|t| {
         let fixed = apply_gain(&cut, fit.gain);
@@ -561,10 +604,17 @@ fn gate_row(kind: &str, name: &str, variant: &str, shot: &Shot, base: &Shot, tru
 /// 門の掃引。当ててよい版（同じ商品）と当ててはいけない版（色違い・構図違い）で、
 /// 門が見る量を並べる。
 fn gates(dir: &str) {
-    println!(
-        "| 種別 | 素材 | 版 | 色差 前 | 色差 後 | EV | 色かぶり | 帯の残差 前 → 後 | 飛び / 新たに飛ぶ | 背景との食い違い | 正解との ΔE 前 | 当てた後 | 判定 |"
-    );
-    println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+    if std::env::args().any(|a| a == "--tone") {
+        println!(
+            "| 種別 | 素材 | 版 | ゲインの判定 | γ | EV | 階調の帯の残差 前 → 後 | ゲインの帯の残差 | 階調の背景との食い違い | 正解との ΔE 前 | 当てた後 | 写像 | 判定 |"
+        );
+        println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+    } else {
+        println!(
+            "| 種別 | 素材 | 版 | 色差 前 | 色差 後 | EV | 色かぶり | 帯の残差 前 → 後 | 飛び / 新たに飛ぶ | 背景との食い違い | 正解との ΔE 前 | 当てた後 | 判定 |"
+        );
+        println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+    }
     for (name, base) in bases(dir) {
         for (variant, shot, truth) in same_product(&base) {
             gate_row("同じ商品", &name, &variant, &shot, &base, Some(&truth));
@@ -624,6 +674,7 @@ fn write(dir: &str, out: &str) {
         save(&base.crop_product(0.0, 0.7).ev(0.3), &format!("{tag}_crop"));
         save(&base.hue(60.0), &format!("{tag}_hue60"));
         save(&base.shade(1.5), &format!("{tag}_shade"));
+        save(&base.gamma(1.1), &format!("{tag}_gamma"));
     }
 }
 

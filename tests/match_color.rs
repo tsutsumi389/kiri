@@ -421,7 +421,7 @@ fn a_blown_background_cannot_vouch_for_the_change() {
     );
 }
 
-/// 基準が失敗したら、色は測らない。残りの項目は普通に処理する。
+/// 名指しした基準が失敗したら、色は測らない。残りの項目は普通に処理する。
 #[test]
 fn a_failed_reference_is_said_once_for_the_whole_run() {
     let dir = TempDir::new().unwrap();
@@ -430,7 +430,7 @@ fn a_failed_reference_is_said_once_for_the_whole_run() {
         &spec(
             dir.path(),
             "set.json",
-            r#"{"match_color":"apply"}"#,
+            r#"{"match_color":"apply","color_reference":"missing.png"}"#,
             "out",
             &["missing", "b", "c"],
         ),
@@ -582,7 +582,10 @@ fn the_schema_publishes_the_codes_and_the_fields() {
         "results[].result.match_color.status",
         "results[].result.match_color.reason",
         "results[].result.match_color.gain",
+        "results[].result.match_color.gamma",
         "results[].result.match_color.shift",
+        "set.match_color.reference_source",
+        "set.match_color.reference_selection",
     ] {
         assert_eq!(field(path)["appears_in"], serde_json::json!(["batch"]));
     }
@@ -597,4 +600,185 @@ fn the_schema_publishes_the_codes_and_the_fields() {
         kiri::compliance::FAIL_ON_METRICS.contains(&"match_color_delta_e"),
         "--fail-on に色差の指標が無い"
     );
+}
+
+/// 階調の違い（明るさで倍率が変わる差）を、背景ごと掛かった撮影条件として写す。
+fn shot_tone(albedo: [f32; 3], paper: f32, gamma: f32) -> RgbaImage {
+    let (w, h) = (480u32, 480u32);
+    RgbaImage::from_fn(w, h, |x, y| {
+        let inside = x >= w / 4 && x < w * 3 / 4 && y >= h / 4 && y < h * 3 / 4;
+        let rgb = if inside {
+            let shade = 0.25 + 0.15 * (hash(x / 12, y / 12, 1) % 6) as f32;
+            let grain = 1.0 + ((hash(x, y, 2) % 21) as f32 - 10.0) / 400.0;
+            albedo.map(|c| c * shade * grain)
+        } else {
+            [paper; 3]
+        };
+        let [r, g, b] = [0, 1, 2].map(|i| encode(rgb[i].powf(gamma)));
+        Rgba([r, g, b, 255])
+    })
+}
+
+/// 基準を省くと、セットの真ん中にいる項目を選ぶ。先頭に色違いが居ても、
+/// それを基準にして全点を見送ることはしない（Phase 41）。
+#[test]
+fn the_reference_is_picked_from_the_middle_of_the_set() {
+    let dir = TempDir::new().unwrap();
+    variants(dir.path());
+    write_png(
+        dir.path(),
+        "blue.png",
+        &shot([0.20, 0.25, 0.75], PAPER, SAME),
+    );
+    let inputs = ["blue", "b", "a", "c"];
+    let v = ok(&spec(
+        dir.path(),
+        "auto.json",
+        r#"{"match_color":"apply"}"#,
+        "auto",
+        &inputs,
+    ));
+    let set = &v["set"]["match_color"];
+    assert_eq!(set["reference_source"], "auto", "{set}");
+    assert!(
+        set["reference"].as_str().unwrap().ends_with("a.png"),
+        "{set}"
+    );
+    assert_eq!(set["reference_selection"]["measured"], 4, "{set}");
+    assert_eq!(set["reference_selection"]["compatible"], 2, "{set}");
+    assert_eq!(set["applied"], 2, "{set}");
+    assert_eq!(block(&v, 0)["reason"], "gain_out_of_range");
+    assert_eq!(block(&v, 2)["status"], "reference");
+
+    // "auto" と書いても同じ。名指しすれば選ばない
+    let named = ok(&spec(
+        dir.path(),
+        "named.json",
+        r#"{"match_color":"apply","color_reference":"a.png"}"#,
+        "named",
+        &inputs,
+    ));
+    assert_eq!(named["set"]["match_color"]["reference_source"], "specified");
+    assert!(named["set"]["match_color"]["reference_selection"].is_null());
+    // 選んだ基準が同じなら、項目の結果も出力も名指ししたときと同じ
+    for (i, name) in inputs.iter().enumerate() {
+        assert_eq!(
+            without_time(v["results"][i]["result"]["match_color"].clone()),
+            without_time(named["results"][i]["result"]["match_color"].clone()),
+            "{name}"
+        );
+        assert_eq!(
+            bytes(dir.path(), &format!("auto/{name}.png")),
+            bytes(dir.path(), &format!("named/{name}.png")),
+            "{name}"
+        );
+    }
+    let explicit = ok(&spec(
+        dir.path(),
+        "explicit.json",
+        r#"{"match_color":"apply","color_reference":"auto"}"#,
+        "explicit",
+        &inputs,
+    ));
+    assert_eq!(
+        explicit["set"]["match_color"]["reference"],
+        v["set"]["match_color"]["reference"]
+    );
+}
+
+/// 露出の外れた 1 枚が先頭に居ても、基準にはならない。
+#[test]
+fn an_exposure_outlier_is_not_the_reference() {
+    let dir = TempDir::new().unwrap();
+    let bright = [2f32.powf(1.0); 3];
+    let slight = [2f32.powf(-0.3); 3];
+    write_png(dir.path(), "bright.png", &shot(RED, 0.4, bright));
+    write_png(dir.path(), "a.png", &shot(RED, 0.4, SAME));
+    write_png(dir.path(), "s.png", &shot(RED, 0.4, slight));
+    write_png(dir.path(), "c.png", &shot(RED, 0.4, WARM));
+    let v = ok(&spec(
+        dir.path(),
+        "set.json",
+        r#"{"match_color":"apply"}"#,
+        "out",
+        &["bright", "a", "s", "c"],
+    ));
+    let set = &v["set"]["match_color"];
+    assert_eq!(set["reference_source"], "auto", "{set}");
+    assert!(
+        !set["reference"].as_str().unwrap().ends_with("bright.png"),
+        "{set}"
+    );
+    assert_eq!(set["applied"], 3, "{set}");
+}
+
+/// 全点が互いに色違いなら真ん中は無いので、先頭を基準にする。
+#[test]
+fn a_set_with_nothing_in_common_falls_back_to_the_first() {
+    let dir = TempDir::new().unwrap();
+    write_png(dir.path(), "a.png", &shot(RED, PAPER, SAME));
+    write_png(
+        dir.path(),
+        "blue.png",
+        &shot([0.20, 0.25, 0.75], PAPER, SAME),
+    );
+    write_png(
+        dir.path(),
+        "green.png",
+        &shot([0.20, 0.70, 0.25], PAPER, SAME),
+    );
+    let v = ok(&spec(
+        dir.path(),
+        "set.json",
+        r#"{"match_color":"apply"}"#,
+        "out",
+        &["a", "blue", "green"],
+    ));
+    let set = &v["set"]["match_color"];
+    assert_eq!(set["reference_source"], "first", "{set}");
+    assert!(
+        set["reference"].as_str().unwrap().ends_with("a.png"),
+        "{set}"
+    );
+    assert_eq!(set["reference_selection"]["compatible"], 0, "{set}");
+    assert_eq!(set["applied"], 0, "{set}");
+}
+
+/// 階調の違いは、対角ゲインの代わりに階調の写像で寄せる（Phase 41）。
+#[test]
+fn a_tone_difference_is_matched_with_a_curve() {
+    let dir = TempDir::new().unwrap();
+    write_png(dir.path(), "a.png", &shot_tone(RED, PAPER, 1.0));
+    write_png(dir.path(), "g.png", &shot_tone(RED, PAPER, 1.1));
+    let v = ok(&spec(
+        dir.path(),
+        "set.json",
+        r#"{"match_color":"apply","color_reference":"a.png"}"#,
+        "out",
+        &["a", "g"],
+    ));
+    let b = block(&v, 1);
+    assert_eq!(b["status"], "applied", "{b}");
+    let gamma = b["gamma"].as_f64().unwrap();
+    assert!((gamma - 1.0 / 1.1).abs() < 0.03, "{b}");
+    assert_eq!(b["estimate"]["tone"]["chosen"], true, "{b}");
+    assert_eq!(b["estimate"]["gamma"], b["gamma"], "{b}");
+    let (before, after) = (
+        b["delta_e_before"].as_f64().unwrap(),
+        b["delta_e_after"].as_f64().unwrap(),
+    );
+    assert!(after < 1.0 && after < before / 2.0, "{b}");
+    // 露出だけの違いは、これまでどおり対角ゲインで寄せる
+    variants(dir.path());
+    let v = ok(&spec(
+        dir.path(),
+        "plain.json",
+        r#"{"match_color":"apply","color_reference":"a.png"}"#,
+        "plain",
+        &["a", "b"],
+    ));
+    let b = block(&v, 1);
+    assert_eq!(b["status"], "applied", "{b}");
+    assert_eq!(b["gamma"], 1.0, "{b}");
+    assert_eq!(b["estimate"]["tone"]["chosen"], false, "{b}");
 }

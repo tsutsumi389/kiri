@@ -47,9 +47,12 @@ pub struct SetSpec {
     /// `apply` は撮影条件の違いだと裏づけられた項目だけを基準へ寄せる
     pub match_color: Option<String>,
     /// 色の基準にする項目。**その項目の `input` と同じ綴りで書く。**
-    /// 省くと先頭の項目が基準になる
+    /// 省くか `"auto"` と書くと、セットの真ん中にいる項目を kiri が選ぶ（Phase 41）
     pub color_reference: Option<PathBuf>,
 }
+
+/// `set.color_reference` に書くと、基準を自動で選ぶ語。**同じ綴りの input より優先する。**
+pub const AUTO_REFERENCE: &str = "auto";
 
 /// セットの色をどう扱うか。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,17 +121,19 @@ impl SetAlign {
 
 impl BatchSpec {
     /// 色を揃える指定と、基準にする項目の番号。**揃えない spec では `None`。**
+    /// 番号が `None` なら基準は自動で選ぶ（`color_reference` を省いたか `"auto"`）。
     ///
     /// 綴りと基準の一致は `load` が断っているので、ここへ届く時点でどちらも解ける。
-    pub fn colour_plan(&self) -> Option<(MatchColor, usize)> {
+    pub fn colour_plan(&self) -> Option<(MatchColor, Option<usize>)> {
         let set = self.set.as_ref()?;
         let mode = set.match_color().ok()?;
         if mode == MatchColor::Off {
             return None;
         }
         let index = match set.color_reference.as_deref() {
-            None => 0,
-            Some(reference) => self.items.iter().position(|i| i.input == reference)?,
+            None => None,
+            Some(reference) if reference == Path::new(AUTO_REFERENCE) => None,
+            Some(reference) => Some(self.items.iter().position(|i| i.input == reference)?),
         };
         Some((mode, index))
     }
@@ -602,7 +607,9 @@ fn validate_set(spec: &BatchSpec) -> Result<()> {
             )
             .with_hint("match_color に measure か apply を書いてください"));
         }
-        if !spec.items.iter().any(|item| item.input == reference) {
+        if reference != Path::new(AUTO_REFERENCE)
+            && !spec.items.iter().any(|item| item.input == reference)
+        {
             return Err(Error::new(
                 ErrorCode::InvalidSet,
                 format!(
@@ -610,7 +617,10 @@ fn validate_set(spec: &BatchSpec) -> Result<()> {
                     reference.display()
                 ),
             )
-            .with_hint("基準にする項目の input と同じ綴りで書いてください（省くと先頭の項目）"));
+            .with_hint(
+                "基準にする項目の input と同じ綴りで書いてください\
+                 （省くか \"auto\" と書くと kiri が選びます）",
+            ));
         }
     }
     if align.is_none() {
@@ -1090,17 +1100,24 @@ mod tests {
             .unwrap(),
             None
         );
-        // align を省いて色だけを揃えられる。基準は省けば先頭
+        // align を省いて色だけを揃えられる。基準は省けば自動（"auto" と書いても同じ）
         assert_eq!(
             plan(&format!(r#"{{"set":{{"match_color":"apply"}},{items}}}"#)).unwrap(),
-            Some((MatchColor::Apply, 0))
+            Some((MatchColor::Apply, None))
+        );
+        assert_eq!(
+            plan(&format!(
+                r#"{{"set":{{"match_color":"apply","color_reference":"auto"}},{items}}}"#
+            ))
+            .unwrap(),
+            Some((MatchColor::Apply, None))
         );
         assert_eq!(
             plan(&format!(
                 r#"{{"set":{{"match_color":"measure","color_reference":"b.jpg"}},{items}}}"#
             ))
             .unwrap(),
-            Some((MatchColor::Measure, 1))
+            Some((MatchColor::Measure, Some(1)))
         );
         // 断る側: 綴り違い、一致しない基準、何も揃えない set、宙に浮いた指定
         for bad in [
@@ -1109,6 +1126,7 @@ mod tests {
             r#""set":{}"#,
             r#""set":{"match_color":"off"}"#,
             r#""set":{"align":"bbox","color_reference":"a.jpg"}"#,
+            r#""set":{"align":"bbox","color_reference":"auto"}"#,
             r#""set":{"match_color":"apply","fill_ratio":0.8}"#,
         ] {
             let err = plan(&format!("{{{bad},{items}}}")).unwrap_err();

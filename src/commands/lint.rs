@@ -27,6 +27,8 @@
 //! と同じ定義）。**exit 5 の意味は「成果物はある。人が見る対象」**で、
 //! 「検査できなかったので人が見てほしい」はまさにそれである。
 
+use std::path::Path;
+
 use serde_json::{Value, json};
 
 use crate::cli::LintArgs;
@@ -163,7 +165,7 @@ impl Check {
     /// **偽の側が「規定なし」である**。`square: false` は「正方形不可」ではないと
     /// `Profile::canvas` の doc が述べており、`alpha_allowed: true` は
     /// 「透過を残してよい」なので検査することが無い。
-    fn regulated(self, rules: &Rules) -> bool {
+    pub(crate) fn regulated(self, rules: &Rules) -> bool {
         match self {
             Check::Format => !rules.formats.is_empty(),
             Check::LongestSide => {
@@ -282,9 +284,9 @@ const SRGB_MATRIX: u16 = 6;
 /// CICP の「未指定」。**「別の色空間」ではなく「名乗っていない」である。**
 const CICP_UNSPECIFIED: u16 = 2;
 
-pub fn run(args: &LintArgs) -> Result<LintReport> {
+pub fn check(input: &Path, args: &LintArgs) -> Result<LintReport> {
     let rules = &args.profile.rules;
-    let (facts, mut warnings) = measure(args)?;
+    let (facts, mut warnings) = measure(input, args)?;
 
     let checks: Vec<LintCheck> = Check::ALL
         .into_iter()
@@ -304,7 +306,7 @@ pub fn run(args: &LintArgs) -> Result<LintReport> {
     let passed = checks.iter().all(|c| c.status == PASS);
     Ok(LintReport {
         schema_version: SCHEMA_VERSION,
-        input: args.input.display().to_string(),
+        input: input.display().to_string(),
         profile: ProfileRef {
             name: args.profile.name,
             revision: args.profile.revision,
@@ -343,11 +345,11 @@ pub fn run(args: &LintArgs) -> Result<LintReport> {
 /// ことを前提に組むもので、1 バイトも解釈できないファイルに `format: fail` と
 /// 答えると、`width` / `height` / `format` という必ず出る項目へ嘘の数を
 /// 入れることになる。
-fn measure(args: &LintArgs) -> Result<(Facts, Vec<Warning>)> {
-    let bytes = std::fs::read(&args.input).map_err(|e| {
+fn measure(input: &Path, args: &LintArgs) -> Result<(Facts, Vec<Warning>)> {
+    let bytes = std::fs::read(input).map_err(|e| {
         Error::new(
             ErrorCode::InputUnreadable,
-            format!("{} を読めません: {e}", args.input.display()),
+            format!("{} を読めません: {e}", input.display()),
         )
         .with_hint("パスと読み取り権限を確認してください")
     })?;
@@ -367,7 +369,7 @@ fn measure(args: &LintArgs) -> Result<(Facts, Vec<Warning>)> {
             },
             Vec::new(),
         )),
-        Err(e) if e.code == ErrorCode::UnsupportedFormat => measure_pixels(args, file_size),
+        Err(e) if e.code == ErrorCode::UnsupportedFormat => measure_pixels(input, args, file_size),
         Err(e) => Err(e),
     }
 }
@@ -451,8 +453,8 @@ fn regulates_composition(rules: &Rules) -> bool {
 /// 違うのは帯幅だけである。lint は使った帯幅を `checks[].actual.border_px` で
 /// 名乗るので、`kiri info --border <その値>` を走らせれば同じ数が出る——
 /// 「どちらが本当かを確かめる手段が無くなる」ことにはならない。
-fn measure_pixels(args: &LintArgs, file_size: u64) -> Result<(Facts, Vec<Warning>)> {
-    let loaded = load::load_with(&args.input, &args.color.to_load_options())?;
+fn measure_pixels(input: &Path, args: &LintArgs, file_size: u64) -> Result<(Facts, Vec<Warning>)> {
+    let loaded = load::load_with(input, &args.color.to_load_options())?;
 
     let naming = Naming {
         status: if !loaded.color_named {

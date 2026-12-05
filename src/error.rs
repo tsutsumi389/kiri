@@ -216,6 +216,8 @@ error_catalog! {
         => "spec が JSON として壊れている",
     SpecInvalid = "SPEC_INVALID", Input
         => "spec の構造が仕様に合わない",
+    NoImagesFound = "NO_IMAGES_FOUND", Input
+        => "lint に渡したディレクトリに、検査できる画像（jpg / jpeg / png / webp / avif）が 1 枚も無い",
     SpecUnknownField = "SPEC_UNKNOWN_FIELD", Input
         => "spec に未知のキーがある（綴り違いの疑い）",
     ModelNotFound = "MODEL_NOT_FOUND", Input

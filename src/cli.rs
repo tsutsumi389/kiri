@@ -81,7 +81,7 @@ pub enum Command {
     /// 出る（評価したものが全部、pass も）。書く側は cutout --profile が受け持つ
     //
     // **`Box` に入れない。** `Cutout` を箱に入れているのは他のサブコマンドの
-    // 4 倍という大きさのためで、`LintArgs` は 4 つしか持たない
+    // 4 倍という大きさのためで、`LintArgs` は 6 つしか持たない
     Lint(LintArgs),
 
     /// セグメンテーションモデルの素性と置き場所を扱う
@@ -399,8 +399,23 @@ pub struct InfoArgs {
 /// 同じ指定で同じ数になっていなければならない。
 #[derive(Args, Debug)]
 pub struct LintArgs {
-    /// 検査する画像（JPEG / PNG / WebP / AVIF）
-    pub input: PathBuf,
+    /// 検査する画像（JPEG / PNG / WebP / AVIF）かディレクトリ。いくつでも渡せる
+    ///
+    /// 1 つだけ渡し、それがディレクトリでなければ、結果は 1 枚の検査結果そのものになる。2 つ以上渡すか、ディレクトリを渡すと、項目ごとの結果を束ねた集計（total / succeeded / failed / rejected / checks[] / results[]。batch と同じ語彙）になる——形は引数の書き方で決まり、見つかった枚数では決まらない。ディレクトリからは拡張子が jpg / jpeg / png / webp / avif のファイルだけを、名前のバイト順に拾う（. で始まる名前は拾わない）。名指ししたファイルは拡張子に関わらず検査する。
+    #[arg(required = true, num_args = 1.., value_name = "INPUT")]
+    pub input: Vec<PathBuf>,
+
+    /// ディレクトリの下の階層も辿る
+    ///
+    /// 既定では渡したディレクトリの直下だけを見る。シンボリックリンクのディレクトリは辿らない（循環を避ける）。
+    #[arg(long)]
+    pub recursive: bool,
+
+    /// 同時に検査する画像の枚数。0 で CPU 数に合わせる
+    ///
+    /// 1 枚ぶんの画素 × この枚数のメモリを使う。変えても結果は 1 バイトも変わらない（並びは入力の順のまま）。
+    #[arg(long, default_value_t = 0)]
+    pub jobs: usize,
 
     /// 照らす規格。**必須**
     ///

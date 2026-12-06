@@ -998,7 +998,7 @@ mod tests {
     /// - `bbox` は `s_i = T*min(CW/cw, CH/ch)`（外接矩形が枠へ収まる）
     /// - `height` は `s_i = T*CH/ch`（高さが `T*CH` になる）
     ///
-    /// 出力を測る検査（tests/cli.rs）は丸めの後しか見られないので、
+    /// 出力を測る検査（tests/cli/）は丸めの後しか見られないので、
     /// 式の誤りを 1px の差として受け取ることになる。こちらは実数のまま見る。
     #[test]
     fn the_fill_ratio_formula_produces_the_intended_scale() {

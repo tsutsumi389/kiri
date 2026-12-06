@@ -1201,7 +1201,7 @@ mod tests {
     /// 同じ数字が clap の `default_value_t`、`CutoutOptions::default()`、そして
     /// ここの `unwrap_or` の 3 箇所に書かれている。片方だけ動かしてもコンパイルは
     /// 通り、テストも「その値でたまたま通る」ので誰も気づかない。CLI と
-    /// ライブラリの突き合わせは tests/cli.rs にあるが、`to_cutout_args` は
+    /// ライブラリの突き合わせは tests/cli/defaults.rs にあるが、`to_cutout_args` は
     /// 非公開なのでそちらからは触れない。同じモジュール内なら呼べる。
     #[test]
     fn the_batch_defaults_match_the_library_defaults() {

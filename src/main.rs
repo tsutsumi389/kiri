@@ -40,8 +40,14 @@ static GLOBAL: large_alloc::LargeAlloc = large_alloc::LargeAlloc;
 fn main() -> ExitCode {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     kiri::memory::set_trim(large_alloc::trim);
+    // **引数を解く前に足す。** 解く段で panic しても位置が拾える（解く段の
+    // panic は `--json` を読む前なので JSON にはならず、既定どおり stderr に出る）
+    kiri::panic_guard::install();
     let cli = parse();
-    match dispatch(&cli) {
+    // **コマンド全体を囲む。** panic すると stdout が空のまま exit 101 で終わり、
+    // 「`--json` なら必ず JSON」が破れる。囲めば `INTERNAL_ERROR` の
+    // `ErrorReport` を返し、exit 1 で終わる（`panic_guard` の doc）
+    match kiri::panic_guard::catch(|| dispatch(&cli)) {
         Ok(code) => ExitCode::from(code as u8),
         Err(e) => {
             emit_error(&e, cli.json);
@@ -424,15 +430,25 @@ fn print_json<T: Serialize>(value: &T) -> Result<()> {
     Ok(())
 }
 
+/// エラーを出す。**ここは panic してはならない。**
+///
+/// `println!` は書けなければ panic する（読み手が先に閉じたパイプなど）。
+/// ここは `panic_guard::catch` の外なので、panic すれば exit 101 に戻って
+/// しまう。書けなかったことは黙って捨てる——書く相手がもう居ない。
 fn emit_error(error: &Error, json: bool) {
+    use std::io::Write;
     if json {
         let report = ErrorReport::from(error);
         match serde_json::to_string_pretty(&report) {
-            Ok(text) => println!("{text}"),
-            Err(e) => eprintln!("エラー: {error}（JSON化にも失敗: {e}）"),
+            Ok(text) => {
+                let _ = writeln!(std::io::stdout(), "{text}");
+            }
+            Err(e) => {
+                let _ = writeln!(std::io::stderr(), "エラー: {error}（JSON化にも失敗: {e}）");
+            }
         }
     } else {
-        eprintln!("エラー: {error}");
+        let _ = writeln!(std::io::stderr(), "エラー: {error}");
     }
 }
 

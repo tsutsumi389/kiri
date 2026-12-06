@@ -11,8 +11,11 @@ pub mod compliance;
 pub mod compose;
 pub mod cutout;
 pub mod error;
+#[cfg(test)]
+mod fuzz;
 pub mod image_io;
 pub mod memory;
+pub mod panic_guard;
 pub mod preview;
 pub mod profile;
 pub mod quality;

@@ -25,6 +25,7 @@ use crate::error::{Error, ErrorCode, Result};
 use crate::image_io::OutputFormat;
 use crate::image_io::derive::DeriveSpec;
 use crate::image_io::load;
+use crate::panic_guard;
 use crate::profile::{self, ExplicitOptions, PROFILE_NAMES};
 use crate::report::{
     BatchItemReport, BatchReport, ErrorBody, ManifestItem, ReferenceSelectionReport,
@@ -82,11 +83,18 @@ pub fn run(args: &BatchArgs) -> Result<BatchReport> {
         let output = batch::resolve(&base, &item.output);
         let settings = item.settings.merged_over(&spec.defaults);
 
-        let outcome = to_cutout_args(&base, &input, &output, &settings, args.force, args.dry_run)
-            .and_then(|mut args| {
-                attach_set(&mut args, set.as_ref().map(|s| s.placement))?;
-                cutout::run_in_set(&args, task)
-            });
+        // **1 項目ずつ panic を囲む。** 囲まないと、1 枚の素材が kiri の不具合を
+        // 踏んだだけで実行全体が落ち、それまでに書いた数百点の報告も消える。
+        // 囲めばその項目だけが `INTERNAL_ERROR` で落ち、他の失敗と同じ形で
+        // `results[]` に並ぶ
+        let outcome = panic_guard::catch(|| {
+            to_cutout_args(&base, &input, &output, &settings, args.force, args.dry_run).and_then(
+                |mut args| {
+                    attach_set(&mut args, set.as_ref().map(|s| s.placement))?;
+                    cutout::run_in_set(&args, task)
+                },
+            )
+        });
         let (outcome, probe) = match outcome {
             Ok((report, probe)) => (Ok(report), probe),
             Err(e) => (Err(e), None),
@@ -271,7 +279,10 @@ fn pick_reference(
         let output = batch::resolve(base, &item.output);
         let settings = item.settings.merged_over(&spec.defaults);
         let args = to_cutout_args(base, &input, &output, &settings, true, true).ok()?;
-        cutout::colour_proxy(&args)
+        // pass 1 と同じく、panic した項目は「測れなかった」として基準の候補から外す
+        panic_guard::catch_value(|| cutout::colour_proxy(&args))
+            .ok()
+            .flatten()
     });
     let views: Vec<_> = probes
         .iter()
@@ -445,13 +456,19 @@ fn resolve_set(
         );
     }
 
+    // panic した項目は「測れなかった」に数える。本当の失敗は pass 2 が
+    // その項目で `INTERNAL_ERROR` として報告する
     let measured: Vec<f64> = map_items(pool, &spec.items, |item| {
-        occupancy(
-            &item.settings.merged_over(&spec.defaults),
-            base,
-            item,
-            align,
-        )
+        panic_guard::catch_value(|| {
+            occupancy(
+                &item.settings.merged_over(&spec.defaults),
+                base,
+                item,
+                align,
+            )
+        })
+        .ok()
+        .flatten()
     })
     .into_iter()
     .flatten()

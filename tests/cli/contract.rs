@@ -241,3 +241,48 @@ fn the_output_path_parent_is_created_if_missing() {
     );
     assert!(Path::new(&output).exists());
 }
+
+/// 巨大な寸法を名乗る壊れたヘッダは、確保で abort する前に `INPUT_TOO_LARGE` で断る。
+///
+/// abort は panic ではないので、上の関門では救えない。読み込みの入口で断る
+/// （Phase 45 の試験が見つけた）。
+#[test]
+fn a_header_claiming_a_huge_image_is_refused_as_json() {
+    let dir = fixture_dir();
+    // 16 万 x 16 万を名乗る PNG。IDAT は空で、画素は 1 つも無い
+    let mut ihdr = 160_000u32.to_be_bytes().to_vec();
+    ihdr.extend_from_slice(&160_000u32.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    for (kind, data) in [(b"IHDR", &ihdr[..]), (b"IDAT", &[][..]), (b"IEND", &[][..])] {
+        png.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let mut body = kind.to_vec();
+        body.extend_from_slice(data);
+        png.extend_from_slice(&body);
+        png.extend_from_slice(&crc32(&body).to_be_bytes());
+    }
+    let input = dir.path().join("huge.png");
+    std::fs::write(&input, &png).unwrap();
+
+    let out = kiri()
+        .args(["info", input.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert_eq!(json_stdout(&out)["error"]["code"], "INPUT_TOO_LARGE");
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}

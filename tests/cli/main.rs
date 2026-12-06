@@ -170,6 +170,7 @@ mod lint_many;
 mod max_bytes;
 mod optimize;
 mod outputs;
+mod panic;
 mod preview;
 mod profile;
 mod reflection;

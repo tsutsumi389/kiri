@@ -129,6 +129,12 @@ error_catalog! {
         => "並列実行の準備に失敗した",
     ManifestWriteFailed = "MANIFEST_WRITE_FAILED", General
         => "マニフェストを書き出せなかった",
+    // **exit 1 に置く。** 入力や引数を直せば通るとは限らず、どの分類にも
+    // 当てはまらない。新しい番号を足すと「0 以外は失敗」以外の読み方を
+    // している呼び出し側の分岐が全部変わるので、それはしない
+    InternalError = "INTERNAL_ERROR", General
+        => "kiri 自身の不具合で処理が中断した（panic）。message に panic の中身と位置が入る。\
+            batch と lint（複数入力）ではその項目だけが落ち、残りは処理される",
 
     // 引数 (exit 2)
     InvalidAngle = "INVALID_ANGLE", Argument
@@ -208,6 +214,9 @@ error_catalog! {
         => "入力ファイルを読めない",
     InputDecodeFailed = "INPUT_DECODE_FAILED", Input
         => "入力画像をデコードできない（破損）",
+    InputTooLarge = "INPUT_TOO_LARGE", Input
+        => "入力画像の寸法が上限（16384 × 16384 = 約 2.7 億画素）を超える。\
+            デコードする前にヘッダの名乗りで断る（壊れたヘッダが巨大な寸法を名乗る場合もこれ）",
     UnsupportedFormat = "UNSUPPORTED_FORMAT", Input
         => "対応していない入力形式（HEIC など）",
     SpecUnreadable = "SPEC_UNREADABLE", Input

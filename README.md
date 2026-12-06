@@ -208,6 +208,13 @@ error: invalid value 'sideways' for '--angle <ANGLE>': 'sideways' は有限な�
 { "schema_version": 2, "error": { "code": "OUTPUT_EXISTS", "message": "...", "hint": "--force を付けると上書きします" } }
 ```
 
+**kiri 自身の不具合（panic）でも JSON が返る。** code は `INTERNAL_ERROR`、exit code は 1 で、
+`message` に panic の中身と位置が入る。`kiri batch` と `kiri lint`（複数入力）では
+その項目だけが `status: "error"` で落ち、残りは処理される。巻き戻らない落ち方
+（確保の失敗、スタックの溢れ）だけはこの外で、stdout が空のまま異常終了する。
+巨大な寸法を名乗る画像は確保する前に `INPUT_TOO_LARGE`（exit 3）で断る
+（上限 16384 × 16384 画素）。
+
 ## ドキュメント
 
 | | 何が書いてあるか |

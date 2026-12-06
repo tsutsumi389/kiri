@@ -28,6 +28,7 @@ use crate::commands::batch::REJECTED;
 use crate::commands::lint::{self, Check, SKIPPED};
 use crate::compliance::{FAIL, PASS, UNMEASURABLE};
 use crate::error::{Error, ErrorCode, Result};
+use crate::panic_guard;
 use crate::report::{
     ErrorBody, LintBatchReport, LintCheckTally, LintItemReport, LintReport, ProfileRef,
     SCHEMA_VERSION,
@@ -75,7 +76,9 @@ fn run_many(args: &LintArgs) -> Result<LintBatchReport> {
     };
 
     let one = |input: &PathBuf| -> LintItemReport {
-        match lint::check(input, args) {
+        // **1 ファイルずつ panic を囲む**（batch と同じ）。1 枚が kiri の不具合を
+        // 踏んでも、その 1 枚が `INTERNAL_ERROR` で落ちるだけで残りは検査する
+        match panic_guard::catch(|| lint::check(input, args)) {
             Ok(report) => LintItemReport {
                 input: input.display().to_string(),
                 status: if report.passed { "ok" } else { REJECTED },

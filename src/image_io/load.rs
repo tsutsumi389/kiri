@@ -126,6 +126,8 @@ pub fn load(path: &Path) -> Result<LoadedImage> {
 }
 
 pub fn load_with(path: &Path, opts: &LoadOptions) -> Result<LoadedImage> {
+    // 試験のための panic の入口。release build では何もしない（`panic_guard` の doc）
+    crate::panic_guard::inject(path);
     let bytes = std::fs::read(path).map_err(|e| {
         Error::new(
             ErrorCode::InputUnreadable,
@@ -167,6 +169,8 @@ pub fn load_with(path: &Path, opts: &LoadOptions) -> Result<LoadedImage> {
     let mut decoder = reader
         .into_decoder()
         .map_err(|e| Error::new(ErrorCode::InputDecodeFailed, e.to_string()))?;
+    let (width, height) = decoder.dimensions();
+    refuse_oversized(width, height, path)?;
 
     let icc = decoder
         .icc_profile()
@@ -222,6 +226,38 @@ pub fn load_with(path: &Path, opts: &LoadOptions) -> Result<LoadedImage> {
         has_alpha,
         color_warnings: color.warnings,
     })
+}
+
+/// 読み込む画素数の上限。16384 × 16384（約 2.7 億画素）。
+///
+/// **デコードする前に、ヘッダが名乗る寸法で断る。** `image` は
+/// `ImageReader::decode` を通さない経路（kiri は ICC と EXIF を取るために
+/// デコーダを直接使う）では確保の上限を見ない。壊れたヘッダが 1,600 万 ×
+/// 256 画素を名乗る 704 バイトの WebP は、17GB を確保しようとして
+/// **abort する**——panic ではないので `panic_guard` にも捕まらず、stdout は
+/// 空のまま終わる（Phase 45 の試験が見つけた）。
+///
+/// 値は実用の素材より十分に大きく取る。中判デジタルの 1.5 億画素も通る。
+/// これを超える画像は、仮に正しくても切り抜きの作業域が数十 GB になり、
+/// どのみち通らない。
+pub const MAX_INPUT_PIXELS: u64 = 16384 * 16384;
+
+fn refuse_oversized(width: u32, height: u32, path: &Path) -> Result<()> {
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels <= MAX_INPUT_PIXELS {
+        return Ok(());
+    }
+    Err(Error::new(
+        ErrorCode::InputTooLarge,
+        format!(
+            "{} は {width} x {height}（{pixels} 画素）を名乗っており、上限 {MAX_INPUT_PIXELS} 画素を超えます",
+            path.display()
+        ),
+    )
+    .with_hint(
+        "実際にその大きさなら縮小してから渡してください。ファイルが小さいのに巨大な寸法を\
+         名乗っているなら、ヘッダが壊れています",
+    ))
 }
 
 /// アニメーション WebP を断る。
@@ -543,6 +579,57 @@ mod tests {
         assert_eq!(read_webp_exif(&prefixed), (6, None));
         // 読めない中身は既定値へ倒れる（読み込み全体は止めない。JPEG と同じ）
         assert_eq!(read_webp_exif(b"garbage"), (1, None));
+    }
+
+    /// 巨大な寸法を名乗る壊れたヘッダは、デコードする前に断る。
+    ///
+    /// Phase 45 の試験が見つけた形をそのまま組む。VP8X が 16711692 x 256 を
+    /// 名乗り、中身は 12 x 10 の VP8L。断らないと 17GB を確保しようとして
+    /// abort する（panic ではないので `panic_guard` も捕まえられない）
+    #[test]
+    fn a_header_claiming_a_huge_canvas_is_refused_before_decoding() {
+        use crate::image_io::save::{OutputFormat, SaveOptions, encode};
+        let img = RgbaImage::from_pixel(12, 10, Rgba([10, 20, 30, 255]));
+        let opts = SaveOptions {
+            format: OutputFormat::WebP,
+            ..Default::default()
+        };
+        let webp = encode(&img, &opts).unwrap().0;
+        // 書いた WebP から VP8L の塊だけを抜く（ICC があれば VP8X 形式で書かれている）
+        let mut at = 12;
+        let vp8l = loop {
+            let size = u32::from_le_bytes(webp[at + 4..at + 8].try_into().unwrap()) as usize;
+            if &webp[at..at + 4] == b"VP8L" {
+                break &webp[at..at + 8 + size + (size & 1)];
+            }
+            at += 8 + size + (size & 1);
+        };
+        let mut body = b"WEBPVP8X".to_vec();
+        body.extend_from_slice(&10u32.to_le_bytes());
+        body.extend_from_slice(&[0, 0, 0, 0]);
+        body.extend_from_slice(&(16_711_692u32 - 1).to_le_bytes()[..3]);
+        body.extend_from_slice(&(256u32 - 1).to_le_bytes()[..3]);
+        body.extend_from_slice(vp8l);
+        let mut riff = b"RIFF".to_vec();
+        riff.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        riff.extend_from_slice(&body);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("huge.webp");
+        std::fs::write(&path, &riff).unwrap();
+        let err = load(&path).err().expect("巨大な寸法は断るべき");
+        assert_eq!(err.code, ErrorCode::InputTooLarge, "{err}");
+        assert_eq!(err.exit_code(), 3);
+        assert!(err.message.contains("16711692 x 256"), "{}", err.message);
+    }
+
+    /// 上限ちょうどは通し、1 画素でも超えれば断る。
+    #[test]
+    fn the_pixel_cap_is_inclusive() {
+        let path = Path::new("x.png");
+        assert!(refuse_oversized(16384, 16384, path).is_ok());
+        assert!(refuse_oversized(16385, 16384, path).is_err());
+        assert!(refuse_oversized(u32::MAX, u32::MAX, path).is_err());
     }
 
     /// 読み込みの入口で HEIC が弾かれること。検出そのものの網羅は `heif` 側にある。

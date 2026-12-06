@@ -175,6 +175,7 @@ mod preview;
 mod profile;
 mod reflection;
 mod resize_rotate;
+mod resume;
 mod schema;
 mod set;
 mod shadow;

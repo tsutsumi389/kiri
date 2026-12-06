@@ -503,6 +503,7 @@ JPEG で潰れていることは、どれほどきれいに切れても成果物
 | `COLOR_CONVERSION_SKIPPED` | `--no-color-convert` により変換していない |
 | `COLOR_SPACE_UNCALIBRATED` | EXIF が uncalibrated で ICC も無い |
 | `MANIFEST_PARTIAL` | 一部の項目が失敗したまま `--manifest` を書いた（成功分だけが載っている） |
+| `STATE_NOT_SAVED` | `batch --state` の記録へ書き足せなくなった（成果物は書けている。それ以降の項目は記録に無く、次の実行でやり直しになる） |
 | `PROFILE_OVERRIDDEN` | `--profile` が求めた値を明示指定が押しのけた（`--output` の拡張子と、`--derive` / `--sizes` / `--formats` が書いた形式・寸法を含む）。項目ごと・派生ごとに 1 件出る |
 | `PROFILE_UNCHECKABLE` | 画素を読まないと測れない項目を `kiri lint` が検査していない（AVIF）。飛ばした項目は `data.checks` にある |
 | `ROTATE_AUTO_SKIPPED` | `--rotate auto` を適用しなかった（0 度のまま）。`data.reason` が `no_subject` / `low_confidence` / `not_measurable` / `not_rectangular` のどれかを言う |

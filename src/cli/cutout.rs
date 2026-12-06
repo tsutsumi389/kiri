@@ -41,6 +41,16 @@ const BATCH_DRY_RUN_HELP: &str = "1 件も書き出さずに全項目の結果�
      要る項目は DRY_RUN_OUTPUT_EXISTS で知らせる。\n\
      数百点の spec を本番へ流す前に、警告の出る項目だけを洗い出せる";
 
+const BATCH_STATE_HELP: &str = "項目ごとの記録を置くファイル（JSON Lines）。無ければ作る。\n\
+     項目を書き終えるたびに 1 行足すので、途中で止まった実行も、同じ --state を付けて\
+     流し直せば続きから再開する。\n\
+     入力画像（と trimap などの指示の画像・モデル）の中身、defaults を重ねた後の設定、\
+     出力先、kiri の版、set の目標と色の基準が前回と同じで、前回書いたファイルが\
+     残っている項目は処理せず、前回の結果を results[] に返す（skipped: true）。\n\
+     前回この記録の下で書き終えた出力先は --force が無くても上書きする。\n\
+     set.align の目標を中央値で決める spec では、1 枚の差し替えで目標が動けば\
+     セット全体がやり直しになる（揃えを保つため）";
+
 /// `--seal` の上限。
 ///
 /// 半径 N の測地的オープニングは走査量が N に比例し、1MP で `--seal 400` は
@@ -535,4 +545,8 @@ pub struct BatchArgs {
     /// 1 件も書き出さずに全項目の結果だけ返す
     #[arg(long, long_help = BATCH_DRY_RUN_HELP)]
     pub dry_run: bool,
+
+    /// 項目ごとの記録を置くファイル。入力と設定が前回から変わっていない項目を飛ばす
+    #[arg(long, value_name = "PATH", long_help = BATCH_STATE_HELP)]
+    pub state: Option<PathBuf>,
 }

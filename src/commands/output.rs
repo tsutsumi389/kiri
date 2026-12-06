@@ -626,7 +626,7 @@ pub fn finish(
                 path,
                 vec![ManifestItem {
                     input: input.display().to_string(),
-                    outputs: outputs.clone(),
+                    outputs: crate::report::OrderedJson::of(&outputs),
                 }],
             )?;
         }

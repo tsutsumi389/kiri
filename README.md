@@ -78,7 +78,7 @@ kiri 本体は別に入れておく（`cargo install --path .`）。
 | `kiri resize` | 大きさを変える | [04-convert-resize-rotate.md](docs/commands/04-convert-resize-rotate.md) |
 | `kiri rotate` | 回す。90 度単位は無劣化 | [04-convert-resize-rotate.md](docs/commands/04-convert-resize-rotate.md) |
 | `kiri cutout` | **背景を透過して切り抜く。**キャンバス配置・影・反射・規格判定まで | [05-cutout.md](docs/commands/05-cutout.md) |
-| `kiri batch` | spec を渡してまとめて処理する。セット内で大きさと余白、色と露出を揃える | [06-batch.md](docs/commands/06-batch.md) |
+| `kiri batch` | spec を渡してまとめて処理する。セット内で大きさと余白、色と露出を揃える。`--state` で止まった実行を続きから流し、変えた項目だけをやり直す | [06-batch.md](docs/commands/06-batch.md) |
 | `kiri lint` | 既存の画像をモール規格で検査する | [07-lint.md](docs/commands/07-lint.md) |
 | `kiri compose` | 素材と文字を 1 枚へ組む。`--profile note` で note の見出し画像の規格を当て、一覧に縮んだときに読めるかを測る | [08-compose.md](docs/commands/08-compose.md) |
 | `kiri model` | セグメンテーションモデルの素性と置き場所を返す | [09-model.md](docs/commands/09-model.md) |

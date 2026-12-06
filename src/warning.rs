@@ -156,6 +156,9 @@ warning_catalog! {
     ColorSpaceUncalibrated = "COLOR_SPACE_UNCALIBRATED"
         => "EXIF が uncalibrated で ICC も無い。sRGB と仮定した",
         remedy: Some("色が合わなければ、あらかじめ sRGB へ変換した素材を渡す"),
+    StateNotSaved = "STATE_NOT_SAVED"
+        => "batch --state の記録へ書き足せなくなった。成果物は書かれているが、それ以降の項目は記録に無い",
+        remedy: Some("記録の置き場所の空きと権限を確かめて、同じ --state で流し直す（記録に無い項目がやり直しになるだけ）"),
     DryRunOutputExists = "DRY_RUN_OUTPUT_EXISTS"
         => "--dry-run の出力先が既にある。本番実行には --force が要る",
         remedy: Some("本番では、上書きしてよいことを確かめてから --force を付ける"),

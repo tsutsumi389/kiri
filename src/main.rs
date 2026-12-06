@@ -919,7 +919,26 @@ fn status_mark(status: &str) -> &'static str {
 
 fn print_batch(report: &BatchReport) {
     for item in &report.results {
-        match (&item.result, &item.error) {
+        // **前回のまま飛ばした項目は `=` で並べる。** 警告は前回の実行で出し終えて
+        // いるので繰り返さない（中身は `--json` の `results[].result` に残る）
+        if item.skipped {
+            let outputs = item
+                .result
+                .as_ref()
+                .map(|r| r.outputs_json().to_value())
+                .unwrap_or_default();
+            for out in outputs.as_array().into_iter().flatten() {
+                println!(
+                    "= {}  {}x{}  {}  (前回のまま)",
+                    out["path"].as_str().unwrap_or_default(),
+                    out["width"].as_u64().unwrap_or_default(),
+                    out["height"].as_u64().unwrap_or_default(),
+                    human_bytes(out["bytes"].as_u64().unwrap_or_default())
+                );
+            }
+            continue;
+        }
+        match (item.result.as_ref().and_then(|r| r.as_fresh()), &item.error) {
             (Some(r), _) => {
                 // **不合格は警告より強い印にする。** `!` は「目視で確かめて
                 // ほしい」で、`R` は「条件に照らして落ちた」である。同じ印に
@@ -970,8 +989,14 @@ fn print_batch(report: &BatchReport) {
     // 実行全体に掛かる警告はサマリの直前に出す。項目の行に混ぜると
     // 「どの項目の話か」に読めてしまう（`MANIFEST_PARTIAL` はどの項目の話でもない）
     print_warnings(&report.warnings);
+    // 飛ばした件数は `--state` で飛ばしたときだけ添える。渡さない実行の 1 行は変えない
+    let skipped = if report.skipped > 0 {
+        format!("、{} 件は前回のまま", report.skipped)
+    } else {
+        String::new()
+    };
     println!(
-        "\n{}{} 件中 {} 件成功、{} 件失敗、{} 件不合格、{} 件に警告  ({} ms)",
+        "\n{}{} 件中 {} 件成功、{} 件失敗、{} 件不合格、{} 件に警告{skipped}  ({} ms)",
         dry_run_prefix(report.dry_run),
         report.total,
         report.succeeded,

@@ -1178,12 +1178,262 @@ pub struct BatchItemReport {
     pub input: String,
     pub output: String,
     /// `"ok"` / `"rejected"` / `"error"`。**`rejected` も処理としては成功**
-    /// している（成果物は書かれている）ので、`result` は通常どおり入る
+    /// している（成果物は書かれている）ので、`result` は通常どおり入る。
+    ///
+    /// `--state` で飛ばした項目は**前回の status をそのまま**名乗る（飛ばしたこと
+    /// は `skipped` が言う）。飛ばすのは前回 `ok` か `rejected` で終わった項目だけ
     pub status: &'static str,
+    /// `--state` で前回の結果を使い、この実行では処理しなかった。
+    /// **処理した項目ではキーごと現れない**——`--state` を渡さない実行の結果 JSON は
+    /// 1 バイトも変わらない
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub skipped: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub result: Option<CutoutReport>,
+    pub result: Option<ItemResult>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorBody>,
+}
+
+/// batch の 1 項目の `result`。
+///
+/// **飛ばした項目は前回の結果を JSON のまま持つ。** 記録から型へ読み戻すと、
+/// 版の間で欄が増えたときに読めない記録が出る。記録は kiri の版を指紋に
+/// 含めているので、飛ばせる記録は必ず今の版が書いたものだが、それでも
+/// 「書いたとおりに返す」以上のことをする理由が無い。
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum ItemResult {
+    /// この実行で処理した
+    Fresh(Box<CutoutReport>),
+    /// `--state` の記録から取った前回の結果
+    Recorded(OrderedJson),
+}
+
+/// 欄の並びを保ったままの JSON。
+///
+/// **欄の並びも契約である**（`outputs[]` の `path` → `format` → … の順は
+/// マニフェストの試験がバイト列で見ている）。`serde_json::Value` は読み直すと
+/// 欄を綴りの順に並べ替えるので、記録から返す結果がこの実行で処理した結果と
+/// 違う並びになる。並びを保つ `preserve_order` は crate 全体の `Value` の振る舞いを
+/// 変えるので入れず、要る所だけをこれで持つ。
+#[derive(Debug, Clone, PartialEq)]
+pub enum OrderedJson {
+    Null,
+    Bool(bool),
+    Number(serde_json::Number),
+    String(String),
+    Array(Vec<OrderedJson>),
+    Object(Vec<(String, OrderedJson)>),
+}
+
+impl OrderedJson {
+    /// 型の値を、`Serialize` が出す並びのまま写す
+    pub fn of<T: Serialize + ?Sized>(value: &T) -> OrderedJson {
+        serde_json::to_string(value)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or(OrderedJson::Null)
+    }
+
+    /// 読むための `Value`（並びは要らない所で使う）
+    pub fn to_value(&self) -> Value {
+        serde_json::to_value(self).unwrap_or(Value::Null)
+    }
+
+    pub fn get(&self, key: &str) -> Option<&OrderedJson> {
+        match self {
+            OrderedJson::Object(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+}
+
+impl Serialize for OrderedJson {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        match self {
+            OrderedJson::Null => s.serialize_unit(),
+            OrderedJson::Bool(b) => s.serialize_bool(*b),
+            OrderedJson::Number(n) => n.serialize(s),
+            OrderedJson::String(text) => s.serialize_str(text),
+            OrderedJson::Array(items) => items.serialize(s),
+            OrderedJson::Object(entries) => {
+                let mut map = s.serialize_map(Some(entries.len()))?;
+                for (key, value) in entries {
+                    map.serialize_entry(key, value)?;
+                }
+                map.end()
+            }
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for OrderedJson {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = OrderedJson;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("JSON の値")
+            }
+            fn visit_unit<E>(self) -> std::result::Result<OrderedJson, E> {
+                Ok(OrderedJson::Null)
+            }
+            fn visit_none<E>(self) -> std::result::Result<OrderedJson, E> {
+                Ok(OrderedJson::Null)
+            }
+            fn visit_some<D: serde::Deserializer<'de>>(
+                self,
+                d: D,
+            ) -> std::result::Result<OrderedJson, D::Error> {
+                serde::Deserialize::deserialize(d)
+            }
+            fn visit_bool<E>(self, v: bool) -> std::result::Result<OrderedJson, E> {
+                Ok(OrderedJson::Bool(v))
+            }
+            fn visit_i64<E>(self, v: i64) -> std::result::Result<OrderedJson, E> {
+                Ok(OrderedJson::Number(v.into()))
+            }
+            fn visit_u64<E>(self, v: u64) -> std::result::Result<OrderedJson, E> {
+                Ok(OrderedJson::Number(v.into()))
+            }
+            fn visit_f64<E>(self, v: f64) -> std::result::Result<OrderedJson, E> {
+                Ok(serde_json::Number::from_f64(v).map_or(OrderedJson::Null, OrderedJson::Number))
+            }
+            fn visit_str<E>(self, v: &str) -> std::result::Result<OrderedJson, E> {
+                Ok(OrderedJson::String(v.to_string()))
+            }
+            fn visit_string<E>(self, v: String) -> std::result::Result<OrderedJson, E> {
+                Ok(OrderedJson::String(v))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<OrderedJson, A::Error> {
+                let mut items = Vec::new();
+                while let Some(item) = seq.next_element()? {
+                    items.push(item);
+                }
+                Ok(OrderedJson::Array(items))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<OrderedJson, A::Error> {
+                let mut entries = Vec::new();
+                while let Some(entry) = map.next_entry::<String, OrderedJson>()? {
+                    entries.push(entry);
+                }
+                Ok(OrderedJson::Object(entries))
+            }
+        }
+        d.deserialize_any(Visitor)
+    }
+}
+
+/// `MatchColorReport` のうち、セット全体の報告を組むのに要る欄。
+pub struct MatchColorView {
+    pub role: String,
+    pub status: String,
+    pub reference: String,
+    pub delta_e_before: Option<f64>,
+    pub delta_e_after: Option<f64>,
+}
+
+impl ItemResult {
+    pub fn fresh(report: CutoutReport) -> Self {
+        ItemResult::Fresh(Box::new(report))
+    }
+
+    /// この実行で処理した結果。飛ばした項目では `None`
+    pub fn as_fresh(&self) -> Option<&CutoutReport> {
+        match self {
+            ItemResult::Fresh(report) => Some(report),
+            ItemResult::Recorded(_) => None,
+        }
+    }
+
+    /// 記録へ残す形（欄の並びを保つ）
+    pub fn to_json(&self) -> OrderedJson {
+        match self {
+            ItemResult::Fresh(report) => OrderedJson::of(report),
+            ItemResult::Recorded(json) => json.clone(),
+        }
+    }
+
+    pub fn has_warnings(&self) -> bool {
+        match self {
+            ItemResult::Fresh(report) => !report.warnings.is_empty(),
+            ItemResult::Recorded(json) => json.to_value()["warnings"]
+                .as_array()
+                .is_some_and(|w| !w.is_empty()),
+        }
+    }
+
+    pub fn has_warning(&self, code: WarningCode) -> bool {
+        match self {
+            ItemResult::Fresh(report) => report.warnings.iter().any(|w| w.code == code),
+            ItemResult::Recorded(json) => json.to_value()["warnings"]
+                .as_array()
+                .is_some_and(|w| w.iter().any(|w| w["code"].as_str() == Some(code.as_str()))),
+        }
+    }
+
+    /// 書いたファイルのパスと大きさ（`outputs[]` の順）
+    pub fn output_files(&self) -> Vec<(String, u64)> {
+        match self {
+            ItemResult::Fresh(report) => report
+                .outputs
+                .iter()
+                .map(|o| (o.path.clone(), o.bytes))
+                .collect(),
+            ItemResult::Recorded(json) => json.to_value()["outputs"]
+                .as_array()
+                .map(|outputs| {
+                    outputs
+                        .iter()
+                        .filter_map(|o| {
+                            Some((o["path"].as_str()?.to_string(), o["bytes"].as_u64()?))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        }
+    }
+
+    /// `outputs[]` そのもの（マニフェストへ写す）
+    pub fn outputs_json(&self) -> OrderedJson {
+        match self {
+            ItemResult::Fresh(report) => OrderedJson::of(&report.outputs),
+            ItemResult::Recorded(json) => json
+                .get("outputs")
+                .cloned()
+                .unwrap_or(OrderedJson::Array(Vec::new())),
+        }
+    }
+
+    pub fn match_color(&self) -> Option<MatchColorView> {
+        match self {
+            ItemResult::Fresh(report) => report.match_color.as_ref().map(|m| MatchColorView {
+                role: m.role.to_string(),
+                status: m.status.to_string(),
+                reference: m.reference.clone(),
+                delta_e_before: m.delta_e_before,
+                delta_e_after: m.delta_e_after,
+            }),
+            ItemResult::Recorded(json) => {
+                let value = json.to_value();
+                let m = value.get("match_color").filter(|m| m.is_object())?;
+                Some(MatchColorView {
+                    role: m["role"].as_str()?.to_string(),
+                    status: m["status"].as_str()?.to_string(),
+                    reference: m["reference"].as_str()?.to_string(),
+                    delta_e_before: m["delta_e_before"].as_f64(),
+                    delta_e_after: m["delta_e_after"].as_f64(),
+                })
+            }
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -1202,6 +1452,13 @@ pub struct BatchReport {
     pub rejected: usize,
     /// 成功したが警告が付いた項目の数。目視確認の対象になる
     pub with_warnings: usize,
+    /// `--state` の記録で前回の結果を使い、処理しなかった項目の数。
+    ///
+    /// **`succeeded` / `rejected` / `with_warnings` は飛ばした項目も数える**
+    /// （前回の結果で）。数え上げは「この実行で何をしたか」ではなく「セットが
+    /// 今どうなっているか」を言うので、飛ばしても同じ spec の答えは変わらない。
+    /// `--state` を渡さない実行では常に 0
+    pub skipped: usize,
     /// この実行が実際に書き出したか。項目ごとの結果にも同じものが入る
     pub dry_run: bool,
     /// セット統一が効いたときだけ出る。**`set` を書かない実行ではキーごと
@@ -1510,8 +1767,11 @@ pub struct Manifest {
 #[derive(Debug, Serialize)]
 pub struct ManifestItem {
     pub input: String,
-    /// 結果 JSON の `outputs[]` と同じ形・同じ順序
-    pub outputs: Vec<OutputReport>,
+    /// 結果 JSON の `outputs[]` と同じ形・同じ順序。
+    ///
+    /// **JSON のまま（欄の並びを保って）持つ。** batch の `--state` で飛ばした
+    /// 項目は、前回の `outputs[]` を記録から写すため
+    pub outputs: OrderedJson,
 }
 
 /// `kiri schema` が返す契約そのもの。

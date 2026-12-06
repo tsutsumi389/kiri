@@ -968,8 +968,9 @@ fn glyphs_missing_from_the_font_are_named_before_drawing() {
         let id = face.id;
         let has_kana = db
             .with_face_data(id, |data, index| {
-                ttf_parser::Face::parse(data, index)
-                    .map(|f| f.glyph_index('あ').is_some())
+                use skrifa::MetadataProvider;
+                skrifa::FontRef::from_index(data, index)
+                    .map(|f| f.charmap().map('あ').is_some())
                     .unwrap_or(true)
             })
             .unwrap_or(true);

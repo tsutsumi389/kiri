@@ -2231,8 +2231,12 @@ fn find_font(chars: &[char]) -> Option<String> {
     ids.into_iter().find_map(|(id, family)| {
         let family = family?;
         let draws = db.with_face_data(id, |data, index| {
-            ttf_parser::Face::parse(data, index)
-                .map(|f| chars.iter().all(|&c| f.glyph_index(c).is_some()))
+            use skrifa::MetadataProvider;
+            skrifa::FontRef::from_index(data, index)
+                .map(|f| {
+                    let charmap = f.charmap();
+                    chars.iter().all(|&c| charmap.map(c).is_some())
+                })
                 .unwrap_or(false)
         })?;
         draws.then_some(family)

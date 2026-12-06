@@ -448,8 +448,8 @@ impl FailOn {
         &self.spec
     }
 
-    /// 書式を解く。誤りは `String` で返す——CLI では clap が code 無しの
-    /// exit 2 で断り、spec 経由では `INVALID_FAIL_ON` に包まれる
+    /// 書式を解く。誤りは `String` で返す——CLI では clap が exit 2 で断り
+    /// （`--json` なら `cli::arg_error` が同じ code を付ける）、spec 経由では `INVALID_FAIL_ON` に包まれる
     /// （`INVALID_MAX_BYTES` / `INVALID_DERIVATION` と同じ前例）。
     pub fn parse(spec: &str) -> Result<FailOn, String> {
         let mut default = false;

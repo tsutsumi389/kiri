@@ -33,6 +33,17 @@ fn json_stdout(output: &std::process::Output) -> Value {
         .unwrap_or_else(|e| panic!("stdout が JSON として解釈できません: {e}\n---\n{stdout}"))
 }
 
+/// 引数の段で断られたこと（exit 2、`--json` なら code 付きの JSON）を確かめ、
+/// 名乗った code と message を返す（Phase 48）。
+fn argument_error(output: &std::process::Output) -> (String, String) {
+    assert_eq!(output.status.code(), Some(2), "引数の段で断られていない");
+    let v = json_stdout(output);
+    (
+        v["error"]["code"].as_str().unwrap().to_string(),
+        v["error"]["message"].as_str().unwrap().to_string(),
+    )
+}
+
 fn fixture_dir() -> TempDir {
     TempDir::new().unwrap()
 }

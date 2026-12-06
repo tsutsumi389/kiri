@@ -3,6 +3,7 @@
 //! AI エージェントが `--help` だけで正しく使えることを重視し、既定値と単位を
 //! すべて明示する。曖昧な省略記法は導入しない。
 
+pub mod arg_error;
 mod compose;
 mod cutout;
 mod help;
@@ -345,8 +346,8 @@ mod tests {
 
     /// `--profile` は名前を表の行そのものへ解く。
     ///
-    /// 綴りを外した指定は clap が候補を添えて断る（code 無しの exit 2）。
-    /// spec 経由だけが `UNKNOWN_PROFILE` を名乗るという `error.rs` の宣言と、
+    /// 綴りを外した指定は clap が候補を添えて断る（exit 2。`--json` なら
+    /// `UNKNOWN_PROFILE` の JSON）。`error.rs` の宣言と、
     /// CLI 側の実際の振る舞いをここで突き合わせる。
     #[test]
     fn a_profile_name_resolves_to_the_row_in_the_table() {

@@ -493,8 +493,8 @@ pub struct CutoutArgs {
     /// --preview のパネル1枚あたりの長辺(px)。32-4096。
     ///
     /// 範囲を文面に書くのは、**clap の `range` が外から読めない**ためである。
-    /// `kiri schema` は値の候補を返せるが範囲は返せず、外した値は code を伴わない
-    /// exit 2 になる。ヘルプに書いておけば `summary` として schema に乗る
+    /// `kiri schema` は値の候補を返せるが範囲は返せず、外した値は exit 2
+    /// （`--json` なら `INVALID_ARGUMENT_VALUE`）になる。ヘルプに書いておけば `summary` として schema に乗る
     #[arg(long, default_value_t = DEFAULT_PANEL, value_parser = clap::value_parser!(u32).range(32..=4096))]
     pub preview_size: u32,
 

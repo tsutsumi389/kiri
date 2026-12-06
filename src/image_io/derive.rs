@@ -67,7 +67,7 @@ impl DeriveSpec {
     /// CLI と同じ `parse_max_bytes` が読む。
     ///
     /// 返すのは `String` の誤り文面である。CLI では clap の `value_parser` が
-    /// これを受けて code 無しの exit 2 にし、spec では呼ぶ側が
+    /// これを受けて exit 2 にし（`--json` なら `cli::arg_error` が同じ code を付ける）、spec では呼ぶ側が
     /// `INVALID_DERIVATION` を被せる（`INVALID_MAX_BYTES` と同じ前例）
     pub fn set(&mut self, key: &str, value: &str) -> std::result::Result<(), String> {
         let number = |what: &str| format!("{key} には{what}を指定してください（'{value}'）");

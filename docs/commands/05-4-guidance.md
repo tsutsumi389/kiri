@@ -102,7 +102,7 @@ EXIF Orientation も適用しない。**180 度（3）や鏡像（2/4）は寸�
 |---|---|
 | `CONSTRAINT_CONFLICT` | 同じ画素が確定前景と確定背景の両方に指定されている |
 | `MASK_SIZE_MISMATCH` | トライマップやマスク画像の寸法が入力画像と違う |
-| `INVALID_POLYGON` | `--normalized` で絶対値 2.0 を超える座標（画素座標の渡し違い）。3 点未満・奇数個は `batch` の spec 経由でのみこの code で、CLI では clap が code 無しの exit 2 で断る |
+| `INVALID_POLYGON` | `--normalized` で絶対値 2.0 を超える座標（画素座標の渡し違い）。3 点未満・奇数個も同じ code（CLI では `--json` を付けたとき。付けなければ clap の文面が stderr に出る） |
 
 ### 何が効いたかは結果に出る
 

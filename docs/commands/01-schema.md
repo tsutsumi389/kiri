@@ -55,7 +55,8 @@ $ kiri schema --json
   `needs_pixels` が真の項目は AVIF では必ず `skipped` になる——渡す前に
   どれが飛ぶかを予測できる
 - `accepts` は受け付ける値の一覧（`--format` なら avif / png / jpeg / webp）。**綴りを外すと
-  clap が code 無しの exit 2 で落ちる**ので、呼ぶ前に知れる必要がある。自由な値を取る
+  exit 2 で落ちる**ので、呼ぶ前に知れる必要がある（`--json` なら hint にも候補が入るが、
+  それは呼んで失敗した後である）。自由な値を取る
   項目ではキーごと消える。数値の範囲は clap から読めないため、必要なものは `summary`
   の文面に書いてある（`--preview-size` は 32-4096）
 - `detail` は `--help` の長い説明。**指定の前に知っていないと選びようがないこと**が
@@ -81,7 +82,7 @@ $ kiri schema cutout --json           # 同じく長い説明つき（約 186KB�
 | `--summary` | 名前と説明だけ | 載せない | 載せない | 載せない |
 
 - **`<command>` は最上位の名前で引く。** `model` は葉の `model list` を返す。
-  候補は `commands[]` の `schema` の `accepts` に並び、外すと code 無しの exit 2
+  候補は `commands[]` の `schema` の `accepts` に並び、外すと exit 2（`--json` なら `INVALID_ARGUMENT_VALUE`）
 - **`--brief` が落とすのは散文だけである。** 綴り・既定値・`accepts`・しきい値
   （`fields[].warns`）は残る
 - **batch は cutout の値も返す。** batch の結果の本体は `results[].result` に入った

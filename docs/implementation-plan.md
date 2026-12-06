@@ -267,6 +267,7 @@ P1「性能」9 件 = Phase 14〜16）の中身は §5 にある。
 | 挙動を変えない分割 | 43、44 |
 | 出力の契約を panic と壊れた入力から守る | 45 |
 | 数百点の batch を止まっても続きから流す（`--state`） | 46 |
+| 引数の誤りも `--json` なら JSON で返す | 48 |
 
 ### 段の記録に残っている的
 
@@ -318,3 +319,4 @@ P1「性能」9 件 = Phase 14〜16）の中身は §5 にある。
 | 26 | Phase 45: panic しても JSON を返す（項目ごとの隔離と、自前のパーサを壊れた入力で叩く試験） | [26-phase-45.md](phases/26-phase-45.md) |
 | 27 | Phase 46: batch を途中から再開し、変えた項目だけを流し直す（`--state`） | [27-phase-46.md](phases/27-phase-46.md) |
 | 28 | Phase 47: 依存の基準を CI で機械に守らせる（cargo-deny と `*-sys` の検査） | [28-phase-47.md](phases/28-phase-47.md) |
+| 29 | Phase 48: 引数の誤りも `--json` なら JSON で返す | [29-phase-48.md](phases/29-phase-48.md) |

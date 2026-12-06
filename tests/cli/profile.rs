@@ -1928,7 +1928,7 @@ fn lint_separates_a_bad_request_from_a_bad_input() {
     std::fs::write(&broken, b"this is not an image").unwrap();
     let missing = dir.path().join("does-not-exist.png");
 
-    // --profile を渡さない / 未知の名前 → exit 2、stdout は空
+    // --profile を渡さない / 未知の名前 → exit 2（引数の段の code）
     for args in [
         vec!["lint", ok.to_str().unwrap(), "--json"],
         vec![
@@ -1942,9 +1942,11 @@ fn lint_separates_a_bad_request_from_a_bad_input() {
         ],
     ] {
         let out = kiri().args(&args).output().unwrap();
-        assert_eq!(out.status.code(), Some(2), "{args:?}");
-        assert!(out.stdout.is_empty(), "{args:?} で stdout が出た");
-        assert!(!out.stderr.is_empty(), "{args:?} で stderr が空");
+        let code = argument_error(&out).0;
+        assert!(
+            code == "MISSING_ARGUMENT" || code == "UNKNOWN_PROFILE",
+            "{args:?}: {code}"
+        );
     }
 
     // 読めない / 辿れない → exit 3。code を名乗る JSON が返る

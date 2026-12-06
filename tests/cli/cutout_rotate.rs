@@ -673,7 +673,7 @@ fn the_rotate_option_publishes_auto_as_a_choice() {
     assert!(help.contains("auto"), "--help が auto を配っていない");
 }
 
-/// 読めない `--rotate` は clap が断る。**code は伴わない**（`--max-bytes` と同じ）。
+/// 読めない `--rotate` は clap が断る。`--json` なら spec と同じ `INVALID_ROTATE`。
 #[test]
 fn a_malformed_rotation_on_the_command_line_is_refused_by_the_parser() {
     let dir = fixture_dir();
@@ -691,8 +691,11 @@ fn a_malformed_rotation_on_the_command_line_is_refused_by_the_parser() {
             ])
             .output()
             .unwrap();
-        assert_eq!(out.status.code(), Some(2), "--rotate {written}");
-        assert!(out.stdout.is_empty(), "--rotate {written} で stdout が出た");
+        assert_eq!(
+            argument_error(&out).0,
+            "INVALID_ROTATE",
+            "--rotate {written}"
+        );
     }
 }
 

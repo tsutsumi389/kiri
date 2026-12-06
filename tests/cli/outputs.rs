@@ -525,8 +525,7 @@ fn every_derivation_bound_warning_names_its_output() {
 /// `--derive` と `--sizes` は構造として混ぜられない。
 ///
 /// 2 つの組み立て方が同時に効くと「どちらが勝つか」という覚える規則が増える。
-/// **clap が弾くので code 無しの exit 2 になる**（`--max-bytes` の書式違いと
-/// 同じ前例で、stdout は空のまま）
+/// **clap が弾くので exit 2 になる**（`--json` なら `ARGUMENT_CONFLICT`）
 #[test]
 fn derive_and_the_product_flags_cannot_be_mixed() {
     let dir = fixture_dir();
@@ -546,12 +545,12 @@ fn derive_and_the_product_flags_cannot_be_mixed() {
             ])
             .output()
             .unwrap();
-        assert_eq!(out.status.code(), Some(2), "{other:?}");
-        assert!(out.stdout.is_empty(), "{other:?} で stdout が出た");
+        assert_eq!(argument_error(&out).0, "ARGUMENT_CONFLICT", "{other:?}");
     }
 }
 
-/// `--derive` の綴り違いと読めない値は、clap が code 無しの exit 2 で断る。
+/// `--derive` の綴り違いと読めない値は、clap が exit 2 で断る。
+/// `--json` なら spec と同じ `INVALID_DERIVATION`。
 #[test]
 fn a_malformed_derivation_on_the_command_line_is_refused_by_the_parser() {
     let dir = fixture_dir();
@@ -579,8 +578,11 @@ fn a_malformed_derivation_on_the_command_line_is_refused_by_the_parser() {
             ])
             .output()
             .unwrap();
-        assert_eq!(out.status.code(), Some(2), "--derive '{spec}' が通った");
-        assert!(out.stdout.is_empty(), "--derive '{spec}' で stdout が出た");
+        assert_eq!(
+            argument_error(&out).0,
+            "INVALID_DERIVATION",
+            "--derive '{spec}'"
+        );
     }
 }
 
@@ -901,7 +903,7 @@ fn a_name_that_leaves_the_output_directory_is_refused() {
     );
 
     // `role` は `outputs[].role` にも出る札なので、もっと早い段で断る
-    // （clap の value_parser が読むので code 無しの exit 2 になる）
+    // （clap の value_parser が読むので exit 2。`--json` なら `INVALID_DERIVATION`）
     for spec in ["width=60,role=/tmp/kiri_escape_test", "width=60,role=../x"] {
         let out = kiri()
             .args([
@@ -917,8 +919,7 @@ fn a_name_that_leaves_the_output_directory_is_refused() {
             ])
             .output()
             .unwrap();
-        assert_eq!(out.status.code(), Some(2), "{spec}");
-        assert!(out.stdout.is_empty(), "{spec} で stdout が出た");
+        assert_eq!(argument_error(&out).0, "INVALID_DERIVATION", "{spec}");
     }
 }
 
@@ -1027,8 +1028,11 @@ fn a_derivation_key_written_twice_is_refused() {
             ])
             .output()
             .unwrap();
-        assert_eq!(out.status.code(), Some(2), "--derive '{spec}' が通った");
-        assert!(out.stdout.is_empty(), "--derive '{spec}' で stdout が出た");
+        assert_eq!(
+            argument_error(&out).0,
+            "INVALID_DERIVATION",
+            "--derive '{spec}'"
+        );
     }
 }
 

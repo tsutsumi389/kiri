@@ -117,7 +117,7 @@ pub struct CutoutOptions {
     ///
     /// 何も強制しないなら `None`。入口が何であれ、ここへ来るまでに 1 つの
     /// 表現へ畳まれている（`constraints.rs`）。パスの解決と衝突の検査は
-    /// `commands/cutout.rs` の仕事で、`cutout/` はファイルを知らない
+    /// `commands/cutout/` の仕事で、`cutout/` はファイルを知らない
     pub constraints: Option<Constraints>,
     /// 孤立ノイズ除去の半径。**長辺 1000px 換算**で指定し、面積
     /// `(2*cleanup+1)^2 * (長辺/1000)^2` 未満の連結成分を消す

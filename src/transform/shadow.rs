@@ -32,7 +32,7 @@ impl ShadowMode {
 }
 
 /// 合成する影の姿。**すべて実寸の px** で、長辺 1000px 換算からの掛け戻しは
-/// 呼び出し側（`commands/cutout.rs`）が済ませてある。
+/// 呼び出し側（`commands/cutout/`）が済ませてある。
 ///
 /// 換算をここへ持ち込むと、「最終画像の長辺」を知るためにキャンバスの寸法まで
 /// この層へ渡すことになる。影の形は画像 1 枚で閉じた話なので、外の事情は
@@ -99,7 +99,7 @@ const MAX_BOX_WIDTH: i64 = (1 << 20) - 1;
 /// 決まるので、影を敷き終えた画像へ後から反射を敷くと反射が影の下に入る。
 /// しかも影を敷いた後の画像はアルファが混ざっているので、そこから鏡像を取ると
 /// **影を写した反射**になる。だから測る側（`alpha`）と敷く側（`compose`）を
-/// 分けて公開し、`commands/cutout.rs` が「商品だけから影のアルファを測る →
+/// 分けて公開し、`commands/cutout/` が「商品だけから影のアルファを測る →
 /// 反射を敷く → その下へ影を敷く」の順に呼べるようにしてある。
 pub fn synth(mut product: RgbaImage, spec: &ShadowSpec) -> (RgbaImage, ShadowBounds) {
     let (layer, bounds) = alpha(&product, spec);
@@ -639,7 +639,7 @@ mod tests {
     /// # 影を `alpha` と `compose` に割ってあることの担保
     ///
     /// 合成順（下地 → 影 → 反射 → 商品）のために `synth` は 2 つに割ってある。
-    /// `commands/cutout.rs` の `compose_layers` は `synth` を呼ばずに
+    /// `commands/cutout/` の `compose_layers` は `synth` を呼ばずに
     /// `alpha` → （反射）→ `compose` の順で呼ぶので、**影だけの実行が
     /// `synth` と同じ出力になる根拠は「2 つを順に呼ぶことが `synth` と同じ」
     /// という等式そのもの**になる。`--reflect off` と `--reflect` 無しを

@@ -94,12 +94,15 @@ resvg = { version = "0.48.1", default-features = false, features = [
 # 絞っても、無い文字は豆腐（.notdef）として**描けてしまう**ので、描く前に
 # 自分で見るしかない（計画 §10.11 の H3）。
 #
-# MSRV 1.63、依存ゼロ、`-sys` も無い。resvg と同じ作者の pure Rust 実装である。
+# **新しく木に入るものは無い。** resvg 0.48 の usvg が同じ版を既に引いている。
+# MSRV は 1.85.0 で kiri と同じ、`-sys` も無い。以前は `ttf-parser` を引いていたが、
+# 作者が保守の終わりを告げ（RustSec の unmaintained 勧告）、usvg 自身も skrifa へ
+# 移っていたので差し替えた（Phase 47）。
 #
-# `variable-fonts` は wght 軸の範囲を読むために要る。可変フォントの face の太さは
-# 既定の位置の 1 つでしかなく、それと比べると `FONT_WEIGHT_UNAVAILABLE` が
-# 可変フォントで毎回誤検出する（`compose::font` の doc）
-ttf-parser = { version = "0.25.1", default-features = false, features = ["std", "variable-fonts"] }
+# wght 軸の範囲も読む。可変フォントの face の太さは既定の位置の 1 つでしか
+# なく、それと比べると `FONT_WEIGHT_UNAVAILABLE` が可変フォントで毎回誤検出する
+# （`compose::font` の doc）。skrifa は軸を既定で読むので feature は要らない
+skrifa = { version = "0.44", default-features = false, features = ["std"] }
 
 # 大きな確保を `mmap` / `munmap` へ直接回すためだけに引く（`src/large_alloc.rs`）。
 #

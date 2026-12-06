@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use common::{compose, json_stdout, kiri, layer, write_spec};
 use resvg::usvg::fontdb;
 use serde_json::Value;
+use skrifa::{FontRef, MetadataProvider, Tag};
 use tempfile::TempDir;
 
 fn warnings_of<'a>(report: &'a Value, code: &str) -> Vec<&'a Value> {
@@ -59,22 +60,22 @@ fn system_faces() -> Vec<Face> {
             let weight = info.weight.0;
             let path = path.clone();
             db.with_face_data(id, |data, index| {
-                let face = ttf_parser::Face::parse(data, index).ok()?;
+                let face = FontRef::from_index(data, index).ok()?;
                 let wght = face
-                    .variation_axes()
-                    .into_iter()
-                    .find(|a| a.tag == ttf_parser::Tag::from_bytes(b"wght"))
+                    .axes()
+                    .iter()
+                    .find(|a| a.tag() == Tag::new(b"wght"))
                     // **CSS の単位の軸だけを軸として扱う**（`compose::font::drawn_weight`
                     // と同じ線）。0.48〜3.2 のような軸を u16 へ落とすと 0〜3 になる
-                    .filter(|a| a.min_value >= 1.0 && a.max_value <= 1000.0)
-                    .map(|a| (a.min_value.round() as u16, a.max_value.round() as u16));
+                    .filter(|a| a.min_value() >= 1.0 && a.max_value() <= 1000.0)
+                    .map(|a| (a.min_value().round() as u16, a.max_value().round() as u16));
                 Some(Face {
                     family,
                     path,
                     weight,
                     wght,
-                    draws_ab: ['A', 'B'].iter().all(|&c| face.glyph_index(c).is_some()),
-                    draws_kana: face.glyph_index('あ').is_some(),
+                    draws_ab: ['A', 'B'].iter().all(|&c| face.charmap().map(c).is_some()),
+                    draws_kana: face.charmap().map('あ').is_some(),
                 })
             })?
         })

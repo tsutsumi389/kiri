@@ -203,6 +203,7 @@ GitHub Actions で以下を実行する。
 - `cargo clippy --profile ci-test -- -D warnings`
 - `cargo fmt --check`
 - `cargo +1.85 check --all-targets`（MSRV）
+- `cargo deny --locked check` と、normal の依存の木に C を建てる `*-sys` が無いことの検査（`.github/workflows/deps.yml`。push・PR に加えて週 1 回。[28. Phase 47](phases/28-phase-47.md)）
 
 **テストは `ci-test` プロファイルで回す。** debug のままだと `tests/real_backgrounds.rs` の較正ベンチだけで手元 861 秒・標準ランナー 36 分かかり、`test` ジョブ全体が 55 分になっていた。画像処理を最適化なしで回していたためで、最適化すると手元の実行は 996 秒 → 51 秒（19.4 倍）になる。**テストの数を減らして得た速さではない**——19 本はそれぞれ別の Phase の受け入れ基準を持っており、計測用の 7 本はもともと `#[ignore]` である。
 
@@ -216,7 +217,7 @@ MSRV の検査を CI に入れるのは、**宣言だけ置いても検査しな
 
 public リポジトリなので GitHub 製の標準ランナーは分数無制限で無料である（larger runner は public でも課金される）。キャッシュはリポジトリあたり 10GB なので、`target` をまるごとではなく依存だけを載せる。**ISNet の 176MB は CI では取得しない**——モデルが無ければ推論のテストは黙って飛ぶ設計なので、コンパイルと非推論部分だけを守る。
 
-**x86_64 では NASM が要る。** `ravif` が既定で引く `rav1e` の `asm` feature が x86 のアセンブリを持っており、標準ランナーには nasm が入っていない。手元の aarch64 macOS では要らないので、**CI に載せて初めて出た**。asm を切る道は採らない——AVIF のエンコードが遅くなるうえ、出力バイト列が変わらない保証が無い（Phase 18 は「ICC を除けば 1 バイトも変わらない」を md5 で固定している）。これは**ビルド時のツール**であって、生成物が C ライブラリを引くわけではないので、`cargo tree -e normal` に `*-sys` が現れないという Cargo.toml の基準はそのまま保たれている。
+**x86_64 では NASM が要る。** `ravif` が既定で引く `rav1e` の `asm` feature が x86 のアセンブリを持っており、標準ランナーには nasm が入っていない。手元の aarch64 macOS では要らないので、**CI に載せて初めて出た**。asm を切る道は採らない——AVIF のエンコードが遅くなるうえ、出力バイト列が変わらない保証が無い（Phase 18 は「ICC を除けば 1 バイトも変わらない」を md5 で固定している）。これは**ビルド時のツール**であって、生成物が C ライブラリを引くわけではないので、`cargo tree -e normal` に `*-sys` が現れないという Cargo.toml の基準はそのまま保たれている（Phase 47 からは CI がこれを見ている）。
 
 ## 5. 進捗
 
@@ -316,3 +317,4 @@ P1「性能」9 件 = Phase 14〜16）の中身は §5 にある。
 | 25 | Phase 44: CLI の統合試験を節ごとのモジュールへ分ける | [25-phase-44.md](phases/25-phase-44.md) |
 | 26 | Phase 45: panic しても JSON を返す（項目ごとの隔離と、自前のパーサを壊れた入力で叩く試験） | [26-phase-45.md](phases/26-phase-45.md) |
 | 27 | Phase 46: batch を途中から再開し、変えた項目だけを流し直す（`--state`） | [27-phase-46.md](phases/27-phase-46.md) |
+| 28 | Phase 47: 依存の基準を CI で機械に守らせる（cargo-deny と `*-sys` の検査） | [28-phase-47.md](phases/28-phase-47.md) |

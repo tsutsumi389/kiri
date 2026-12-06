@@ -1,0 +1,66 @@
+# cargo-deny の設定。CI（.github/workflows/deps.yml）が `cargo deny --locked check` で読む。
+#
+# **Cargo.toml が依存について立てた基準を、人の目でなく機械で守るために置く**
+# （Phase 47、docs/phases/28-phase-47.md）。見るのは 4 つである。
+#
+# - advisories: RustSec の勧告（脆弱性・保守終了・取り下げ）に当たる版を引いていないか
+# - licenses:   引いた依存のライセンスが、下の許可リストに収まっているか
+# - bans:       ワイルドカードの版指定が無いか。同じクレートの重複は警告に留める
+# - sources:    crates.io 以外（別のレジストリや git）から引いていないか
+#
+# 「C 依存なし（`*-sys` が normal の木に現れない）」は cargo-deny では言えない
+# （クレート名にワイルドカードが書けない）ので、同じジョブで `cargo tree` を
+# 歩いて見ている（.github/workflows/deps.yml の `no-sys` ジョブ）。
+
+[graph]
+# **配る先として考えうる 3 つの OS だけを見る。** 指定しないと `cfg(fuzzing)` や
+# wasm 向けの依存まで木に入り、rav1e の `libfuzzer-sys`（C++ の libFuzzer を
+# 建てる）が「引いている」ことになる。実際にはどの target でも建たない
+all-features = true
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
+
+[advisories]
+# 勧告は既定どおり全部を誤りとして扱う（unmaintained も落とす）。黙らせるときは
+# ここへ ID と理由を書く。**理由の無い ignore は置かないこと**
+ignore = []
+
+[licenses]
+# **許すのは寛容型（permissive）のライセンスだけ。** kiri は MIT で配るので、
+# 取り込んだ側に義務が伝播するもの（GPL 系）は入れない。
+#
+# 2026-12-06 時点で実際に要るものだけを並べてある。新しい名前が要るように
+# なったら、そのクレートが何を引いたのかを見てから足すこと
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",   # rav1e・kamadak-exif など
+    "BSD-3-Clause",   # ravif・tiny-skia など
+    "Zlib",           # bytemuck・miniz_oxide など
+    "Unicode-3.0",    # unicode-ident が Unicode のデータ表に付ける
+]
+confidence-threshold = 0.93
+
+# **MPL-2.0 はクレートを名指しして許す。** ファイル単位の弱いコピーレフトで、
+# 改変せずに使うかぎり kiri 側に義務は生じない。ただし全体を許すと、次に入って
+# くる MPL のクレートが検討されずに通るので、ここで 1 つずつ認める
+[[licenses.exceptions]]
+# tract-core が引く（feature `segment` のときだけ木に入る）
+crate = "dyn-eq"
+allow = ["MPL-2.0"]
+
+[bans]
+# 同じクレートの版違い（syn 2 と 3、thiserror 1 と 2 など）は上流の事情で、
+# kiri の側からは消せない。落とさず、ログに出すだけにする
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

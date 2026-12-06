@@ -44,6 +44,8 @@ use std::sync::Arc;
 
 use resvg::usvg::fontdb;
 use serde::Serialize;
+use skrifa::instance::{LocationRef, Size};
+use skrifa::{FontRef, MetadataProvider, Tag};
 
 use crate::compose::{ComposeSpec, FontSpec, Layer};
 use crate::error::{Error, ErrorCode, Result};
@@ -412,12 +414,13 @@ fn report_missing_glyphs<'a>(
 
     let missing = db
         .with_face_data(id, |data, index| {
-            let Ok(face) = ttf_parser::Face::parse(data, index) else {
+            let Ok(face) = FontRef::from_index(data, index) else {
                 return Vec::new();
             };
+            let charmap = face.charmap();
             wanted
                 .iter()
-                .filter(|&&c| face.glyph_index(c).is_none())
+                .filter(|&&c| charmap.map(c).is_none())
                 .copied()
                 .collect::<Vec<char>>()
         })
@@ -456,14 +459,16 @@ pub fn ascent_ratio(db: &fontdb::Database, family: &str) -> f64 {
         return FALLBACK;
     };
     db.with_face_data(id, |data, index| {
-        let Ok(face) = ttf_parser::Face::parse(data, index) else {
+        let Ok(face) = FontRef::from_index(data, index) else {
             return FALLBACK;
         };
-        let em = f64::from(face.units_per_em());
+        // 既定の位置（可変フォントなら既定のインスタンス）の、拡縮しない値
+        let metrics = face.metrics(Size::unscaled(), LocationRef::default());
+        let em = f64::from(metrics.units_per_em);
         if em <= 0.0 {
             return FALLBACK;
         }
-        f64::from(face.ascender()) / em
+        f64::from(metrics.ascent) / em
     })
     .unwrap_or(FALLBACK)
 }
@@ -509,11 +514,11 @@ fn query_weight(db: &fontdb::Database, family: &str, weight: u16) -> Option<font
 fn drawn_weight(db: &fontdb::Database, id: fontdb::ID, requested: u16) -> u16 {
     let axis = db
         .with_face_data(id, |data, index| {
-            let face = ttf_parser::Face::parse(data, index).ok()?;
-            face.variation_axes()
-                .into_iter()
-                .find(|a| a.tag == ttf_parser::Tag::from_bytes(b"wght"))
-                .map(|a| (a.min_value, a.max_value))
+            let face = FontRef::from_index(data, index).ok()?;
+            face.axes()
+                .iter()
+                .find(|a| a.tag() == Tag::new(b"wght"))
+                .map(|a| (a.min_value(), a.max_value()))
         })
         .flatten()
         .filter(|&(lo, hi)| lo >= 1.0 && hi <= 1000.0);

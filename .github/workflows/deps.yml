@@ -1,0 +1,95 @@
+# 依存の監査（Phase 47）。**Cargo.toml が依存について立てた基準を機械で守る。**
+#
+# - cargo-deny: RustSec の勧告・ライセンス・版指定・取得元（設定は deny.toml）
+# - `*-sys` の検査: normal の依存の木に C を建てる `-sys` が入っていないこと
+#
+# ci.yml と分けたのは**週に 1 度の定期実行を足すため**である。勧告は kiri の側が
+# 何も変えなくても後から出る。push と PR だけで回すと、手の止まっている間に出た
+# 勧告に次の PR まで気づけない。定期実行を ci.yml に足すと、切り抜きの検査まで
+# 毎週回ってしまう。
+#
+# cargo-deny を入れるのにサードパーティの action を使わないのは、ci.yml と同じ
+# 理由である（依存の基準を CI の側でも同じ重さで守る）。`cargo install --locked`
+# で版を固定して建て、建てたものはキャッシュに載せる。
+name: deps
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # 毎週月曜 03:17 UTC（日本時間 12:17）。毎時 0 分は GitHub 側が混む
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # 上げるときは deny.toml の書式が変わっていないかを見ること
+  CARGO_DENY_VERSION: "0.22.3"
+
+jobs:
+  deny:
+    name: cargo-deny
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      # 建てた cargo-deny だけを載せる。鍵に版を入れてあるので、上げれば建て直す
+      - id: cache-deny
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          key: cargo-deny-${{ runner.os }}-${{ env.CARGO_DENY_VERSION }}
+      - if: steps.cache-deny.outputs.cache-hit != 'true'
+        run: cargo install --locked cargo-deny --version "$CARGO_DENY_VERSION"
+      # 勧告のデータベースは毎回取り直す（載せると古い勧告で通ってしまう）
+      - run: cargo deny --locked check
+
+  no-sys:
+    # **「C 依存なし」は cargo-deny では書けない**（クレート名にワイルドカードが
+    # 使えない）ので、`cargo tree` を歩いて名前で見る。
+    #
+    # 見る target は deny.toml の `[graph] targets` と揃えること。`--target all`
+    # にすると rav1e が `cfg(fuzzing)` のときだけ引く `libfuzzer-sys` が拾われる。
+    #
+    # 通してよい `-sys` は 2 つだけで、どちらも `build = false`（ビルドスクリプトを
+    # 持たず、C を建ても繋ぎもしない）の Rust だけで書かれた束縛である。
+    # - linux-raw-sys: Linux のシステムコールの定数と型。`segment` で tract が
+    #   引く tempfile → rustix から入る
+    # - windows-sys: Win32 API の宣言
+    name: no C dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: normal の木に C を建てる -sys が無いことを見る
+        run: |
+          set -euo pipefail
+          allowed='^(linux-raw-sys|windows-sys)$'
+          status=0
+          for target in \
+            x86_64-unknown-linux-gnu \
+            aarch64-unknown-linux-gnu \
+            x86_64-apple-darwin \
+            aarch64-apple-darwin \
+            x86_64-pc-windows-msvc
+          do
+            for features in "" "--all-features"; do
+              found=$(cargo tree --locked -e normal --target "$target" $features \
+                        --prefix none --format '{p}' \
+                      | awk '{print $1}' | grep -- '-sys$' | sort -u \
+                      | grep -vE "$allowed" || true)
+              if [ -n "$found" ]; then
+                echo "::error::$target ${features:-(default)} に許可していない -sys がある: $found"
+                status=1
+              fi
+            done
+          done
+          exit $status

@@ -222,7 +222,7 @@ pub(crate) fn compose(image: &mut RgbaImage, alpha: &[u8], color: [u8; 3]);
 pub fn synth(product: RgbaImage, spec: &ShadowSpec) -> (RgbaImage, ShadowBounds);
 ```
 
-`commands/cutout.rs` の `compose_layers` は (1) 商品だけから影のアルファを測り、
+`commands/cutout/` の `compose_layers` は (1) 商品だけから影のアルファを測り、
 (2) 商品だけから反射を作って下へ敷き、(3) 測っておいた影をその下へ落とす。
 
 **影だけの実行は `synth` を呼ぶのとバイト一致する**——同じ 2 つの関数を同じ順で

@@ -226,7 +226,7 @@ pub fn fill(
     }
 
     let two_stage = opts.step_tolerance > 0.0 && opts.core_tolerance > 0.0;
-    // 寸法の合わない指示はここで外す。公開関数なので、`commands/cutout.rs` の
+    // 寸法の合わない指示はここで外す。公開関数なので、`commands/cutout/` の
     // 検査（`MASK_SIZE_MISMATCH`）を通らずに届きうる。添字が破裂して panic する
     // より、指示が効かないことを呼び出し側の検査に任せるほうが安全である
     let forced = opts
@@ -2029,7 +2029,7 @@ mod tests {
 
     /// 確定前景は bbox の外側にも、確定背景にも勝つ。
     ///
-    /// 衝突は `commands/cutout.rs` が `CONSTRAINT_CONFLICT` で断るので通常は
+    /// 衝突は `commands/cutout/` が `CONSTRAINT_CONFLICT` で断るので通常は
     /// ここへ届かないが、**公開関数なので「どちらとも言えない」で panic しては
     /// いけない**。順位を決めておけば、少なくとも挙動は予測できる。
     #[test]

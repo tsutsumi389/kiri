@@ -12,7 +12,7 @@
 src/
   main.rs              エントリ、サブコマンドのディスパッチ
   lib.rs               公開API（テストから利用）
-  cli.rs               clap derive による引数定義
+  cli/                 clap derive による引数定義（コマンドごとの引数・共有の組・値の読み取り）
   error.rs             エラー型とカタログ（code → exit code / 意味）。kind は code から引く
   warning.rs           警告型（code / message / hint / data）とカタログ。error.rs と同じ契約
   report.rs            JSON 出力の構造体（serde）
@@ -313,3 +313,4 @@ test / MSRV を GitHub Actions へ移した。**新規のコードは無い**—
 | 21 | Phase 40: カタログをまとめて検査する（`kiri lint` の一括実行） | [21-phase-40.md](phases/21-phase-40.md) |
 | 22 | Phase 41: 色の基準を自動で選び、階調の違いも揃える | [22-phase-41.md](phases/22-phase-41.md) |
 | 23 | Phase 42: Linux のピーク RSS を測り、大きな確保のアロケータを Linux でも使う | [23-phase-42.md](phases/23-phase-42.md) |
+| 24 | Phase 43: 大きくなりすぎたファイルを、挙動を変えずに分ける | [24-phase-43.md](phases/24-phase-43.md) |

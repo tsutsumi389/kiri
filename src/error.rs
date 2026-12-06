@@ -41,11 +41,13 @@ impl ErrorKind {
     pub fn meaning(self) -> &'static str {
         match self {
             ErrorKind::General => "一般エラー",
-            // 引数の書式や値域は clap が先に検証する。そこで落ちた場合は
-            // kiri のエラー型を通らないので、--json を付けても stdout は空に
-            // なる。**errors[] のどの code にも対応しない唯一の失敗**なので、
-            // exit code の説明で言っておく以外に伝える場所が無い
-            ErrorKind::Argument => "引数不正（書式や値域の誤りは code を伴わず stderr にのみ出る）",
+            // 引数の書式や値域は clap が先に検証する。--json を付けた実行では
+            // そこで落ちても code 付きの JSON が返る（`cli::arg_error`）。
+            // **付けない実行は clap の文面が stderr に出るだけ**なので、
+            // それをここで言っておく
+            ErrorKind::Argument => {
+                "引数不正（--json を付けなければ、書式や値域の誤りは clap の文面で stderr にのみ出る）"
+            }
             ErrorKind::Input => "入力ファイル異常",
             ErrorKind::Processing => "処理失敗",
             // **「0 以外は失敗」と読んでいる呼び出し側にとって 5 は新しい意味**
@@ -139,15 +141,30 @@ error_catalog! {
             batch と lint（複数入力）ではその項目だけが落ち、残りは処理される",
 
     // 引数 (exit 2)
+    //
+    // **最初の 5 つは clap が引数の段で断ったもの**で、--json を付けた実行でだけ
+    // JSON として返る（付けなければ clap の文面が stderr に出る。exit 2 は同じ）。
+    // 値が読めなかった項目が下に専用の code を持っていれば、そちらを名乗る
+    UnknownArgument = "UNKNOWN_ARGUMENT", Argument
+        => "知らないオプション、または余分な位置引数（綴り違いなら hint が近い綴りを挙げる）",
+    UnknownCommand = "UNKNOWN_COMMAND", Argument
+        => "サブコマンドの名前が無い（綴り違いなら hint が近い名前を挙げる）",
+    MissingArgument = "MISSING_ARGUMENT", Argument
+        => "必須の引数かサブコマンドが無い（hint に使い方の 1 行が入る）",
+    ArgumentConflict = "ARGUMENT_CONFLICT", Argument
+        => "同時に指定できないオプションを並べた",
+    InvalidArgumentValue = "INVALID_ARGUMENT_VALUE", Argument
+        => "オプションの値が読めない、または値域の外（専用の code を持たない項目。\
+            受け付ける値が決まっている項目は hint にそれが入る）",
     InvalidAngle = "INVALID_ANGLE", Argument
-        => "角度が有限な数値でない（CLI では引数検証が先に弾くため届かない）",
+        => "角度が有限な数値でない",
     InvalidBbox = "INVALID_BBOX", Argument
         => "bbox の座標が 0.0-1.0 または画像の範囲に収まらない",
     InvalidSeed = "INVALID_SEED", Argument
         => "--fg-seed の座標が 0.0-1.0 または画像の範囲に収まらない",
     InvalidPolygon = "INVALID_POLYGON", Argument
         => "--fg-polygon / --bg-polygon の座標が不正（--normalized で絶対値 2.0 超え = 画素座標の渡し違い）。\
-            3 点未満・奇数個は spec 経由でのみこの code で、CLI では clap が code 無しの exit 2 で断る",
+            3 点未満・奇数個も同じ code（CLI では --json を付けたとき）",
     ConstraintConflict = "CONSTRAINT_CONFLICT", Argument
         => "同じ画素が確定前景と確定背景の両方に指定されている",
     MaskSizeMismatch = "MASK_SIZE_MISMATCH", Argument
@@ -169,21 +186,21 @@ error_catalog! {
         => "--effort が 1-10 の外",
     InvalidMaxBytes = "INVALID_MAX_BYTES", Argument
         => "--max-bytes の値がバイト数として読めない（0、小数、単位の綴り違い、桁あふれ）。\
-            spec 経由でのみこの code で、CLI では clap が code 無しの exit 2 で断る。\
+            CLI でも --json を付ければ同じ code で返る。\
             batch は 1 件の失敗で全体を止めないので、この code が出る実行の終了コードは 4 になる",
     InvalidDerivation = "INVALID_DERIVATION", Argument
         => "--derive の書式か値が不正（未知のキー、読めない値、sizes / formats との同時指定）。\
-            spec 経由でのみこの code で、CLI では clap が code 無しの exit 2 で断る",
+            CLI でも --json を付ければ同じ code で返る",
     InvalidRotate = "INVALID_ROTATE", Argument
         => "rotate が角度(度)の数値としても auto としても読めない。\
-            spec 経由でのみこの code で、CLI では clap が code 無しの exit 2 で断る。\
+            CLI でも --json を付ければ同じ code で返る。\
             batch は 1 件の失敗で全体を止めないので、この code が出る実行の終了コードは 4 になる",
     InvalidFailOn = "INVALID_FAIL_ON", Argument
         => "--fail-on の書式か値が不正（未知の指標、演算子の綴り違い、値域外、同じ指標への二重指定）。\
-            spec 経由でのみこの code で、CLI では clap が code 無しの exit 2 で断る",
+            CLI でも --json を付ければ同じ code で返る",
     UnknownProfile = "UNKNOWN_PROFILE", Argument
         => "--profile の名前が表に無い（綴り違い、または kiri がまだ持っていない規格）。\
-            spec 経由でのみこの code で、CLI では clap が code 無しの exit 2 で断る。\
+            CLI でも --json を付ければ同じ code で返る。\
             既知の名前は kiri schema の profiles[] と kiri cutout --help の --profile が配る",
     InvalidNamingTemplate = "INVALID_NAMING_TEMPLATE", Argument
         => "--naming のテンプレートが不正（未知の置換子、閉じていない括弧、role を持たない派生への {role}）",

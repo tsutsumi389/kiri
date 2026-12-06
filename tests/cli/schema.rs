@@ -500,35 +500,111 @@ fn pascal_case(screaming_snake: &str) -> String {
         .collect()
 }
 
-/// 引数の書式や値域で落ちたときは JSON が返らない。
+/// 引数の書式や値域で落ちても、`--json` なら code 付きの JSON が返る（Phase 48）。
 ///
-/// clap の検証は kiri のエラー型を通らないので、`--json` を付けても **stdout は
-/// 空のまま exit 2 で終わる。** `errors[]` のどの code にも対応しない唯一の
-/// 失敗なので、契約として固定し、`exit_codes` の説明でも言う。
+/// それまでは clap の検証が kiri のエラー型を通らず、stdout が空のまま exit 2 で
+/// 終わっていた。**exit code は 2 のまま**で、code は `errors[]` に載っている。
+/// 値が読めなかった項目が専用の code を持っていれば（`--angle` → `INVALID_ANGLE`）
+/// それを名乗る。spec 経由で同じ値を渡したときと同じ code である。
 #[test]
-fn a_parser_level_failure_returns_no_json() {
+fn a_parser_level_failure_returns_json_with_a_code() {
     let dir = fixture_dir();
     let img = product_image(&ProductSpec::default());
     let input = write_jpeg(dir.path(), "product.jpg", &img);
-
     let output = dir.path().join("o.png");
-    for args in [vec!["--angle", "nan"], vec!["--angle", "sideways"]] {
-        let mut full = vec![
-            "rotate",
-            input.to_str().unwrap(),
-            "-o",
-            output.to_str().unwrap(),
-            "--json",
-        ];
-        full.extend_from_slice(&args);
-        let out = kiri().args(&full).output().unwrap();
+    let (input, output) = (input.to_str().unwrap(), output.to_str().unwrap());
 
+    let v = schema_json();
+    let cases: Vec<(Vec<&str>, &str)> = vec![
+        (
+            vec!["rotate", input, "-o", output, "--angle", "nan"],
+            "INVALID_ANGLE",
+        ),
+        (
+            vec!["rotate", input, "-o", output, "--angle", "sideways"],
+            "INVALID_ANGLE",
+        ),
+        (
+            vec!["cutout", input, "-o", output, "--tolerence", "20"],
+            "UNKNOWN_ARGUMENT",
+        ),
+        (
+            vec!["cutout", input, "-o", output, "--tolerance", "much"],
+            "INVALID_ARGUMENT_VALUE",
+        ),
+        (
+            vec!["cutout", input, "-o", output, "--profile", "amzon"],
+            "UNKNOWN_PROFILE",
+        ),
+        (vec!["cutout", input], "MISSING_ARGUMENT"),
+        (vec!["cutot", input], "UNKNOWN_COMMAND"),
+        (vec!["schema", "cutout", "--summary"], "ARGUMENT_CONFLICT"),
+        // --json はどこに置いてもよい（global）
+        (vec![], "MISSING_ARGUMENT"),
+    ];
+    for (args, code) in cases {
+        let out = kiri().arg("--json").args(&args).output().unwrap();
         assert_eq!(out.status.code(), Some(2), "{args:?}");
-        assert!(out.stdout.is_empty(), "{args:?} で stdout に何か出ている");
-        assert!(!out.stderr.is_empty(), "{args:?} で stderr が空");
+        let body = json_stdout(&out);
+        assert_eq!(body["error"]["code"], code, "{args:?}");
+        assert!(body["schema_version"].is_u64(), "{args:?}");
+        let hint = body["error"]["hint"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{args:?} に hint が無い"));
+        assert!(hint.contains("kiri schema"), "{args:?}: {hint}");
+
+        let documented = v["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["code"] == code)
+            .unwrap_or_else(|| panic!("{code} が schema に載っていない"));
+        assert_eq!(documented["exit_code"], 2, "{code}");
     }
 
-    // 値域の検証も同じ経路。schema の exit_codes がこれを述べている
+    // 綴り違いには近い綴りと使い方を添える
+    let out = kiri()
+        .args(["cutout", input, "-o", output, "--tolerence", "20", "--json"])
+        .output()
+        .unwrap();
+    let hint = json_stdout(&out)["error"]["hint"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(hint.contains("'--tolerance'"), "{hint}");
+    assert!(hint.contains("使い方: kiri cutout"), "{hint}");
+}
+
+/// `--json` を付けなければ、これまでどおり clap の文面が stderr に出る。
+///
+/// 人が読む場面で clap より良い文面を組む理由が無い。`--help` は `--json` を
+/// 付けても文面のヘルプのままで、exit 0 である（機械向けは `kiri schema`）。
+#[test]
+fn without_json_a_parser_level_failure_stays_with_clap() {
+    let out = kiri()
+        .args(["rotate", "a.jpg", "-o", "b.png", "--angle", "sideways"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("sideways"));
+
+    // `--` より後ろの --json は値（ファイル名）なので数えない
+    let out = kiri()
+        .args(["info", "--", "--json", "extra"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+
+    let out = kiri()
+        .args(["cutout", "--help", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(serde_json::from_slice::<Value>(&out.stdout).is_err());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("--tolerance"));
+
     let meaning = schema_json()["exit_codes"]
         .as_array()
         .unwrap()
@@ -539,8 +615,8 @@ fn a_parser_level_failure_returns_no_json() {
         .unwrap()
         .to_string();
     assert!(
-        meaning.contains("code"),
-        "exit 2 の説明が code 無しの失敗に触れていない: {meaning}"
+        meaning.contains("--json"),
+        "exit 2 の説明が --json を付けない実行に触れていない: {meaning}"
     );
 }
 
@@ -660,9 +736,9 @@ fn all_caps_words(text: &str) -> Vec<String> {
 
 /// 値が決まっている項目は、受け付ける値も返す。
 ///
-/// `--format` / `--fit` は選択肢のある項目で、**綴りを外すと clap が
-/// code 無しの exit 2 で落ちる。** 返ってきた結果から `errors[]` へ辿れない
-/// 失敗なので、呼ぶ前に選択肢を知れることが要る。
+/// `--format` / `--fit` は選択肢のある項目で、**綴りを外すと exit 2 で落ちる。**
+/// `--json` なら hint が候補を挙げるが、それは呼んで失敗した後のことなので、
+/// 呼ぶ前に選択肢を知れることが要る。
 #[test]
 fn schema_lists_the_accepted_values_for_enum_options() {
     let v = schema_json();

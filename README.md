@@ -175,7 +175,7 @@ sRGB へ変換するので、そこで色が転ぶことはない。
 |---|---|
 | 0 | 成功 |
 | 1 | 一般エラー |
-| 2 | 引数不正（書式や値域の誤りは code を伴わず stderr にのみ出る） |
+| 2 | 引数不正（--json を付けなければ、書式や値域の誤りは clap の文面で stderr にのみ出る） |
 | 3 | 入力ファイル異常 |
 | 4 | 処理失敗 |
 | 5 | 規格未達（成果物はある。人が見る対象で、結果 JSON は通常どおり返る） |
@@ -194,15 +194,25 @@ sRGB へ変換するので、そこで色が転ぶことはない。
 `--json` 指定時はエラーも JSON で stdout に返る。**code と exit code の対応は
 `kiri schema --json` の `errors[]` が返す。**
 
-**ただし引数の書式や値域で落ちた場合は JSON が返らない。** 検証は clap が行い、
-kiri のエラー型を通らないため、`--json` を付けても **stdout は空のまま exit 2 で
-終わる**（説明は stderr に出る）。`errors[]` のどの code にも対応しない唯一の失敗
-なので、`stdout` が空で終了コードが 2 なら、綴りか値域の誤りとして stderr を読む。
+**引数の綴りや値域の誤りも、`--json` なら JSON で返る**（exit 2）。知らない
+オプションは `UNKNOWN_ARGUMENT`、足りない引数は `MISSING_ARGUMENT`、同時に使えない
+組は `ARGUMENT_CONFLICT`、サブコマンドの綴り違いは `UNKNOWN_COMMAND`、読めない値は
+`INVALID_ARGUMENT_VALUE` である。値が読めなかった項目が専用の code を持っていれば
+そちらを名乗る（`--angle` なら `INVALID_ANGLE`、`--profile` なら `UNKNOWN_PROFILE`）。
+batch の spec で同じ値を渡したときと同じ code になる。`hint` には近い綴りの候補、
+受け付ける値、使い方の 1 行、`kiri schema` のどこを引けばよいかが入る。
+`message` は clap の文面のままである（英語に、値を読む側の日本語の理由が続く）。
 
 ```
-$ kiri rotate product.jpg -o out.png --angle sideways --json
-error: invalid value 'sideways' for '--angle <ANGLE>': 'sideways' は有限な数値である必要があります
+$ kiri cutout product.jpg -o out.png --tolerence 20 --json
+{ "schema_version": 2, "error": { "code": "UNKNOWN_ARGUMENT",
+  "message": "unexpected argument '--tolerence' found",
+  "hint": "'--tolerance' のことではありませんか。使い方: kiri cutout [OPTIONS] --output <OUTPUT> <INPUT>。オプションの綴り・既定値・受け付ける値は kiri schema cutout --brief --json が返します" } }
 ```
+
+`--json` を付けなければ、これまでどおり clap の文面が stderr に出る。`--help` と
+`--version` は `--json` を付けても文面のままで、exit 0 である（機械向けのヘルプは
+`kiri schema`）。
 
 ```json
 { "schema_version": 2, "error": { "code": "OUTPUT_EXISTS", "message": "...", "hint": "--force を付けると上書きします" } }

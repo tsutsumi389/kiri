@@ -503,9 +503,11 @@ fn a_malformed_fail_on_on_the_command_line_is_refused_by_the_parser() {
             .unwrap();
         // **入力が存在しないのに exit 3 にならない**ことが、引数の検査が
         // 先に走っている証拠である
-        assert_eq!(out.status.code(), Some(2), "--fail-on '{spec}'");
-        assert!(out.stdout.is_empty(), "--fail-on '{spec}' で stdout が出た");
-        assert!(!out.stderr.is_empty(), "--fail-on '{spec}' で stderr が空");
+        assert_eq!(
+            argument_error(&out).0,
+            "INVALID_FAIL_ON",
+            "--fail-on '{spec}'"
+        );
     }
 }
 
@@ -736,11 +738,11 @@ fn a_gate_that_can_never_fire_is_refused_before_the_image_is_read() {
             ])
             .output()
             .unwrap();
-        assert_eq!(out.status.code(), Some(2), "'{spec}' が通ってしまった");
-        let stderr = String::from_utf8_lossy(&out.stderr);
+        let (code, message) = argument_error(&out);
+        assert_eq!(code, "INVALID_FAIL_ON", "'{spec}'");
         assert!(
-            stderr.contains("発火しません"),
-            "'{spec}' が別の理由で断られた: {stderr}"
+            message.contains("発火しません"),
+            "'{spec}' が別の理由で断られた: {message}"
         );
     }
 

@@ -926,7 +926,7 @@ fn to_cutout_args(
         .transpose()?;
 
     // **1 バイトも読む前に断る。** CLI では clap の候補が同じ位置で断っている
-    // （綴りを外せば code 無しの exit 2）。spec 経由だけが、数百点を切り抜いた
+    // （綴りを外せば exit 2、`--json` なら `UNKNOWN_PROFILE`）。spec 経由だけが、数百点を切り抜いた
     // 後に「そんな profile は無い」と言う形にはしない。CLI と同じ関門
     // （`profile::named`）を通すので、片方だけが未知の名前を黙って既定へ
     // 落とすこともない

@@ -519,9 +519,12 @@ fn an_out_of_range_smooth_contour_is_refused_everywhere() {
         ])
         .output()
         .unwrap();
-    assert!(!out.status.success(), "上限を越えた指定が通っている");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("16"), "上限を文面に出していない: {stderr}");
+    let (code, message) = argument_error(&out);
+    assert_eq!(code, "INVALID_ARGUMENT_VALUE");
+    assert!(
+        message.contains("16"),
+        "上限を文面に出していない: {message}"
+    );
 
     // spec も同じ関門を通ること。**CLI だけに置くと batch が素通りする**
     let spec = dir.path().join("spec.json");

@@ -511,10 +511,13 @@ fn a_malformed_budget_on_the_command_line_is_refused_by_the_parser() {
             ])
             .output()
             .unwrap();
-        assert_eq!(out.status.code(), Some(2), "--max-bytes {written}");
-        assert!(
-            out.stdout.is_empty(),
-            "--max-bytes {written} で stdout が出た"
-        );
+        let code = argument_error(&out).0;
+        // `-1` は値ではなくオプションとして読まれる（Phase 48 の 29.4）
+        let expected = if written == "-1" {
+            "UNKNOWN_ARGUMENT"
+        } else {
+            "INVALID_MAX_BYTES"
+        };
+        assert_eq!(code, expected, "--max-bytes {written}");
     }
 }

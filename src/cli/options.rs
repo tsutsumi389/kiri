@@ -174,7 +174,7 @@ pub struct OutputOpts {
 /// `PossibleValuesParser` を通す。
 ///
 /// 自前の `value_parser` にすると `kiri schema` の `accepts` が空になり、
-/// **綴りを外したときに code 無しの exit 2 で落ちる項目の候補を、呼ぶ前に
+/// **綴りを外したときに exit 2 で落ちる項目の候補を、呼ぶ前に
 /// 知る手段が無くなる**。`jpg` を候補へ入れているのは `--derive` の `format` と
 /// `OutputFormat::from_name` に合わせたためで、`{ext}` の綴りとも揃う
 fn format_name_parser() -> impl clap::builder::TypedValueParser<Value = OutputFormat> {
@@ -189,9 +189,9 @@ fn format_name_parser() -> impl clap::builder::TypedValueParser<Value = OutputFo
 /// spec 経由でだけ綴り違いのキーが黙って無視され、数百点を書き出した後に
 /// 仕上がりで気づくことになる。
 ///
-/// ここが返す誤りは clap が受けて **code 無しの exit 2** になる
-/// （`--max-bytes` の `INVALID_MAX_BYTES` と同じ前例）。spec 経由では
-/// `commands::batch` が `INVALID_DERIVATION` を被せる
+/// ここが返す誤りは clap が受けて exit 2 になり、`--json` なら
+/// `cli::arg_error` が `INVALID_DERIVATION` を名乗らせる（`--max-bytes` の
+/// `INVALID_MAX_BYTES` と同じ前例）。spec 経由では `commands::batch` が同じ code を被せる
 pub fn parse_derive(s: &str) -> Result<DeriveSpec, String> {
     let mut spec = DeriveSpec::default();
     for pair in s.split(',') {

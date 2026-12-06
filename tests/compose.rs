@@ -557,13 +557,16 @@ fn a_misspelled_metric_is_refused_before_anything_is_composed() {
     );
     let out = dir.path().join("out.png");
     let result = compose(&spec, &out, &["--fail-on", "text_overflw>0"]);
-    // 書式の誤りは clap が code 無しの exit 2 で断る（kiri 全体の規約）
+    // 書式の誤りは clap が exit 2 で断る（kiri 全体の規約）。`--json` なら
+    // cutout と同じ `INVALID_FAIL_ON` を名乗り、文面は message に入る
     assert_eq!(result.status.code(), Some(2));
     assert!(!out.exists());
-    let stderr = String::from_utf8_lossy(&result.stderr);
+    let body = json_stdout(&result);
+    assert_eq!(body["error"]["code"], "INVALID_FAIL_ON");
+    let message = body["error"]["message"].as_str().unwrap();
     assert!(
-        stderr.contains("text_overflow"),
-        "綴り違いの候補が出ていない: {stderr}"
+        message.contains("text_overflow"),
+        "綴り違いの候補が出ていない: {message}"
     );
 }
 

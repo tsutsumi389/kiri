@@ -552,7 +552,7 @@ fn a_pixel_polygon_passed_as_normalized_is_rejected() {
     assert_eq!(json_stdout(&out)["error"]["code"], "INVALID_POLYGON");
 }
 
-/// 点数が足りない多角形は clap が断る。**code を伴わない exit 2 になる。**
+/// 点数が足りない多角形は clap が断る。`--json` なら spec と同じ `INVALID_POLYGON`。
 #[test]
 fn a_two_point_polygon_never_reaches_the_command() {
     let dir = fixture_dir();
@@ -566,9 +566,9 @@ fn a_two_point_polygon_never_reaches_the_command() {
         "--fg-polygon",
         "10,10,50,50",
     ]);
-    assert_eq!(out.status.code(), Some(2));
-    assert!(out.stdout.is_empty(), "パーサの失敗で JSON が出ている");
-    assert!(String::from_utf8_lossy(&out.stderr).contains("3"));
+    let (code, message) = argument_error(&out);
+    assert_eq!(code, "INVALID_POLYGON");
+    assert!(message.contains("3"), "{message}");
 }
 
 /// 寸法の違うマスクは拡縮せずに断ること。

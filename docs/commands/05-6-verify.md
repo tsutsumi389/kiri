@@ -629,9 +629,9 @@ $ echo $?
   「前景が無い」、`halo_ratio` の `null` は「測る境界が無い」で、どちらも黙って
   合格を出してよい状態ではない。ただし「しきい値を超えた」とは別の事実なので、
   `status` は `unmeasurable` と名乗って `fail` と区別する
-- 書式や値の誤りは `INVALID_FAIL_ON`。**CLI では clap が先に断る**ので
-  code を伴わない exit 2 になり（`--max-bytes` / `--derive` と同じ）、
-  `INVALID_FAIL_ON` が出るのは `batch` の spec 経由だけである
+- 書式や値の誤りは `INVALID_FAIL_ON`（exit 2）。**CLI では入力を読む前に clap が断る。**
+  `--json` を付ければ CLI でも同じ code の JSON が返り、付けなければ clap の文面が
+  stderr に出る（`--max-bytes` / `--derive` と同じ）
 
 `default` は **`FATAL_CODES` ∪ `QUALITY_CODES` のいずれかが出たら不合格**とする。
 

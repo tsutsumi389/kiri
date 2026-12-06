@@ -67,7 +67,7 @@ pub fn parse_rotate(s: &str) -> Result<RotateArg, String> {
 /// `--rotate` の value_parser。**候補に `auto` を名乗らせるためだけに自前で書く。**
 ///
 /// `profile_parser` が `PossibleValuesParser` を通しているのと同じ事情で、
-/// `accepts` が空になると**綴りを外したときに code 無しの exit 2 で落ちる項目の
+/// `accepts` が空になると**綴りを外したときに exit 2 で落ちる項目の
 /// 候補を、呼ぶ前に知る手段が無くなる**。とはいえ `--rotate` は自由な数値も
 /// 取るので候補の表では作れない——そこで解釈は `parse_rotate` に任せ、
 /// `possible_values` だけを自分で名乗る。clap は候補を**検証には使わない**
@@ -104,7 +104,7 @@ impl clap::builder::TypedValueParser for RotateParser {
 /// `PossibleValuesParser` を通す。
 ///
 /// 自前の `value_parser` にすると `kiri schema` の `accepts` が空になり、
-/// **綴りを外したときに code 無しの exit 2 で落ちる項目の候補を、呼ぶ前に知る
+/// **綴りを外したときに exit 2 で落ちる項目の候補を、呼ぶ前に知る
 /// 手段が無くなる**（`format_name_parser` とまったく同じ事情）。名前の表は
 /// `PROFILE_NAMES` が配るので、候補とここの解決が離れることはない。
 pub(super) fn profile_parser() -> impl clap::builder::TypedValueParser<Value = &'static Profile> {
@@ -117,7 +117,7 @@ pub(super) fn profile_parser() -> impl clap::builder::TypedValueParser<Value = &
 ///
 /// **入力を 1 バイトも読む前に通る。** clap の `value_parser` なので、綴り違いは
 /// 切り抜きを回し切る前に断られる（`INVALID_MAX_BYTES` / `INVALID_DERIVATION` と
-/// 同じく、CLI では code 無しの exit 2 になる）。
+/// 同じく、CLI では exit 2 になり、`--json` なら `cli::arg_error` が同じ code を付ける）。
 pub fn parse_fail_on(s: &str) -> Result<FailOn, String> {
     FailOn::parse(s)
 }

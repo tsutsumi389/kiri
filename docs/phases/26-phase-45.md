@@ -144,4 +144,4 @@ release build では何も起きない（試験に使う `ci-test` は有効）�
 - **`cargo fuzz`（libFuzzer）は入れていない。** nightly が要り、MSRV 1.85 の CI では
   回らない。決まった手順で壊す試験なら `cargo test` のまま回り、落ちた入力も再現できる
 - 引数の書式や値域の誤りは、これまでどおり clap が stderr に出して exit 2 で終わる
-  （JSON は返らない）。panic ではないので、この段の対象の外である
+  （JSON は返らない）。panic ではないので、この段の対象の外である（[29. Phase 48](29-phase-48.md) で `--json` なら JSON を返すようにした）

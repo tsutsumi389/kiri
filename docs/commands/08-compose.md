@@ -497,7 +497,7 @@ $ kiri compose probe.json -o thumb.png --dry-run --free-regions --json | jq .fre
 | `min_size` の幅 | 高さの 2 倍 | 2 文字を下回る幅に見出しは入らない |
 
 - `--free-margin` は `--free-regions` が要る（無ければ exit 2）。負の値・有限でない値・
-  キャンバスの辺の上限 16384 を超える値も exit 2（clap の引数検査で、kiri の code は付かない）
+  キャンバスの辺の上限 16384 を超える値も exit 2（clap の引数検査。`--json` なら `INVALID_ARGUMENT_VALUE`）
 - キャンバスの辺より広い `--free-margin` は切り詰めずにそのまま空け、`margin` も渡した値
   （の切り上げ）のまま返す。障害物が 1 つでもあれば候補は無く、無ければ `within` そのもの
 - **`--free-regions` を渡さなければ `free_regions` のキーごと出ない。** 障害物のマスクも

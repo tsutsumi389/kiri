@@ -43,7 +43,10 @@ fn main() -> ExitCode {
     // **引数を解く前に足す。** 解く段で panic しても位置が拾える（解く段の
     // panic は `--json` を読む前なので JSON にはならず、既定どおり stderr に出る）
     kiri::panic_guard::install();
-    let cli = parse();
+    let cli = match parse() {
+        Ok(cli) => cli,
+        Err(code) => return code,
+    };
     // **コマンド全体を囲む。** panic すると stdout が空のまま exit 101 で終わり、
     // 「`--json` なら必ず JSON」が破れる。囲めば `INTERNAL_ERROR` の
     // `ErrorReport` を返し、exit 1 で終わる（`panic_guard` の doc）
@@ -68,19 +71,25 @@ fn main() -> ExitCode {
 /// `commands[].options[].default` から 12 が消える。**指定しなくても何が効くのかを
 /// 読めることは契約そのもの**なので、表示は 1 文字も変えずに、明示したかどうかだけを
 /// `ValueSource` から拾って `CutoutArgs::fixed` へ畳む。
-fn parse() -> Cli {
-    let matches = Cli::command().get_matches();
+///
+/// 解けなければ `Err` に終了コードを載せて返す。**`--json` を付けた実行では
+/// 引数の誤りも `ErrorReport` で返す**（`cli::arg_error`）。付けなければ
+/// clap の作法のまま stderr に出す。
+fn parse() -> std::result::Result<Cli, ExitCode> {
+    let matches = match Cli::command().try_get_matches() {
+        Ok(matches) => matches,
+        Err(e) => return Err(argument_error(e)),
+    };
     // **`from_arg_matches_mut` は使えない。** あちらは組み立てながら
     // `ArgMatches` から値を抜き取るので、終わったあとの `value_source` は
     // どの id についても `None` を返す。clone を 1 つ節約する代わりに、
     // 「明示したかどうか」を知る手段がそこで消える
     let mut cli = match Cli::from_arg_matches(&matches) {
         Ok(cli) => cli,
-        // clap 自身の作法で出して終わる。ここに来るのは derive とパーサの
-        // 食い違いだけなので、kiri の ErrorCode に混ぜる意味が無い。
-        // **`format` を通すのは usage を添えるため**——`Parser::parse()` は
+        // ここに来るのは derive とパーサの食い違いだけだが、--json の約束は
+        // 同じく守る。**`format` を通すのは usage を添えるため**——`Parser::parse()` は
         // 内部で同じことをしており、ここだけ素っ気ない出力にする理由が無い
-        Err(e) => e.format(&mut Cli::command()).exit(),
+        Err(e) => return Err(argument_error(e.format(&mut Cli::command()))),
     };
     if let (Command::Cutout(args), Some(sub)) =
         (&mut cli.command, matches.subcommand_matches("cutout"))
@@ -100,7 +109,25 @@ fn parse() -> Cli {
         // 場所に置かないと、id の綴り違いを単体テストで見張れない
         args.explicit = kiri::cli::explicit_options(sub);
     }
-    cli
+    Ok(cli)
+}
+
+/// 引数の段で落ちた失敗を出し、終了コードを返す。
+///
+/// `--json` が無い、または引数の誤りでない（`--help` / `--version`）なら
+/// clap の作法のまま出す。`exit` は使わない——`main` が `ExitCode` を返す形を崩さない。
+fn argument_error(e: clap::Error) -> ExitCode {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    // MSRV 1.85 では if-let の連結が書けないので入れ子にする
+    if kiri::cli::arg_error::wants_json(&args) {
+        if let Some(error) = kiri::cli::arg_error::from_clap(&e, &Cli::command(), &args) {
+            emit_error(&error, true);
+            return ExitCode::from(error.exit_code() as u8);
+        }
+    }
+    // clap と同じ順で出す（`Error::exit` の中身から `process::exit` だけを除いたもの）
+    let _ = e.print();
+    ExitCode::from(e.exit_code() as u8)
 }
 
 fn from_command_line(matches: &ArgMatches, id: &str) -> bool {

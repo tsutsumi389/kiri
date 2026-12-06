@@ -571,7 +571,7 @@ pub fn run_in_set(
                 path,
                 vec![crate::report::ManifestItem {
                     input: args.input.display().to_string(),
-                    outputs: output_reports.clone(),
+                    outputs: crate::report::OrderedJson::of(&output_reports),
                 }],
             )?;
         }

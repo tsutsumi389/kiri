@@ -15,6 +15,7 @@ use crate::cli::{
 };
 use crate::color::match_color;
 use crate::color::normalize::NormalizeMode;
+use crate::commands::batch_state::{FileHashes, Fnv64, State};
 use crate::commands::cutout::{ColourProbe, ColourTask};
 use crate::commands::{cutout, output};
 use crate::compliance::FailOn;
@@ -28,8 +29,9 @@ use crate::image_io::load;
 use crate::panic_guard;
 use crate::profile::{self, ExplicitOptions, PROFILE_NAMES};
 use crate::report::{
-    BatchItemReport, BatchReport, ErrorBody, ManifestItem, ReferenceSelectionReport,
-    SCHEMA_VERSION, SetColorReport, SetPlacementReport, SetReport, SpreadReport,
+    BatchItemReport, BatchReport, ErrorBody, ItemResult, ManifestItem, MatchColorView,
+    ReferenceSelectionReport, SCHEMA_VERSION, SetColorReport, SetPlacementReport, SetReport,
+    SpreadReport,
 };
 use crate::segment::SegmentMode;
 use crate::transform::reflect::ReflectMode;
@@ -56,6 +58,26 @@ pub fn run(args: &BatchArgs) -> Result<BatchReport> {
             .into_iter()
             .collect();
 
+    // **記録も 1 件も処理する前に開く。** 読めない記録や書けない置き場所を
+    // 数百点の後で知っても、そこまでの記録は残らない
+    if let (Some(state), Some(manifest)) = (args.state.as_deref(), args.manifest.as_deref()) {
+        if state == manifest {
+            return Err(Error::new(
+                ErrorCode::SideOutputConflict,
+                format!(
+                    "--state と --manifest が同じパス {} を指しています",
+                    state.display()
+                ),
+            ));
+        }
+    }
+    let state = args
+        .state
+        .as_deref()
+        .map(|path| State::open(path, args.dry_run))
+        .transpose()?;
+    let hashes = FileHashes::default();
+
     // **プールは 1 本だけ建てて 2 つの pass で使い回す。** 2 本建てると
     // `--jobs` の意味が「同時に走る件数」から「pass ごとの上限」へ静かに
     // 変わる。`jobs == 1` では建てない——1 スレッドのプールで回すのと結果は
@@ -76,21 +98,64 @@ pub fn run(args: &BatchArgs) -> Result<BatchReport> {
     // その旗の約束である）
     let (set, set_warnings) = resolve_set(&spec, &base, pool.as_ref());
 
+    // **`set` の目標は指紋に入れる。** 中央値で決めた T は全点で決まるので、
+    // 1 枚の差し替えで T が動けば全点の指紋が変わり、セット全体がやり直しになる。
+    // 古い T で書いた項目を飛ばすと、揃えたはずのセットに 2 つの基準が混ざる
+    let placement = set.as_ref().map(|s| s.placement);
+    let fingerprint = |item: &BatchItem| -> Option<u64> {
+        state.as_ref()?;
+        item_fingerprint(&base, item, &spec.defaults, placement, &hashes)
+    };
+    let unchanged = |item: &BatchItem, fp: Option<u64>| -> bool {
+        match (state.as_ref(), fp) {
+            (Some(state), Some(fp)) => {
+                let output = batch::resolve(&base, &item.output).display().to_string();
+                state.unchanged(&output, fp).is_some()
+            }
+            _ => false,
+        }
+    };
+
     let process = |item: &BatchItem,
-                   task: Option<ColourTask<'_>>|
+                   task: Option<ColourTask<'_>>,
+                   fp: Option<u64>|
      -> (BatchItemReport, Option<ColourProbe>) {
         let input = batch::resolve(&base, &item.input);
         let output = batch::resolve(&base, &item.output);
         let settings = item.settings.merged_over(&spec.defaults);
+        let output_key = output.display().to_string();
+
+        // **前回と同じ項目は処理しない。** 前回の結果をそのまま返す
+        if let (Some(state), Some(fp)) = (state.as_ref(), fp) {
+            if let Some(record) = state.unchanged(&output_key, fp) {
+                let report = BatchItemReport {
+                    input: input.display().to_string(),
+                    output: output_key,
+                    status: if record.status == REJECTED {
+                        REJECTED
+                    } else {
+                        "ok"
+                    },
+                    skipped: true,
+                    result: Some(ItemResult::Recorded(record.result.clone())),
+                    error: None,
+                };
+                return (report, None);
+            }
+        }
+        // 前回この記録の下で書き終えた出力先は、kiri 自身が書いたものなので
+        // `--force` が無くても上書きする。変えた項目を流し直すたびに `--force` を
+        // 要ると、変えていない項目の保護まで外すことになる
+        let force = args.force || state.as_ref().is_some_and(|s| s.knows(&output_key));
 
         // **1 項目ずつ panic を囲む。** 囲まないと、1 枚の素材が kiri の不具合を
         // 踏んだだけで実行全体が落ち、それまでに書いた数百点の報告も消える。
         // 囲めばその項目だけが `INTERNAL_ERROR` で落ち、他の失敗と同じ形で
         // `results[]` に並ぶ
         let outcome = panic_guard::catch(|| {
-            to_cutout_args(&base, &input, &output, &settings, args.force, args.dry_run).and_then(
+            to_cutout_args(&base, &input, &output, &settings, force, args.dry_run).and_then(
                 |mut args| {
-                    attach_set(&mut args, set.as_ref().map(|s| s.placement))?;
+                    attach_set(&mut args, placement)?;
                     cutout::run_in_set(&args, task)
                 },
             )
@@ -103,24 +168,31 @@ pub fn run(args: &BatchArgs) -> Result<BatchReport> {
         let report = match outcome {
             Ok(report) => BatchItemReport {
                 input: input.display().to_string(),
-                output: output.display().to_string(),
+                output: output_key,
                 // **不合格も `result` を通常どおり入れる。** 処理は成功していて
                 // 成果物も書かれているので、`status` の綴りだけで区別する
                 status: match report.compliance.as_ref() {
                     Some(c) if !c.passed => REJECTED,
                     _ => "ok",
                 },
-                result: Some(report),
+                skipped: false,
+                result: Some(ItemResult::fresh(report)),
                 error: None,
             },
             Err(e) => BatchItemReport {
                 input: input.display().to_string(),
-                output: output.display().to_string(),
+                output: output_key,
                 status: "error",
+                skipped: false,
                 result: None,
                 error: Some(ErrorBody::from(&e)),
             },
         };
+        // **書き終えたらすぐ記録する。** 実行が途中で止まっても、ここまでの
+        // 項目は次の実行で飛ばせる
+        if let (Some(state), Some(fp)) = (state.as_ref(), fp) {
+            state.record(fp, &report);
+        }
         (report, probe)
     };
 
@@ -141,27 +213,75 @@ pub fn run(args: &BatchArgs) -> Result<BatchReport> {
     });
     let mut colour_warnings = Vec::new();
     let results: Vec<BatchItemReport> = match colour.as_ref() {
-        None => map_items(pool.as_ref(), &spec.items, |item| process(item, None).0),
+        None => map_items(pool.as_ref(), &spec.items, |item| {
+            process(item, None, fingerprint(item)).0
+        }),
         Some(&(mode, ref choice)) => {
             let index = choice.index;
-            let reference_input = batch::resolve(&base, &spec.items[index].input)
+            let reference_item = &spec.items[index];
+            let reference_input = batch::resolve(&base, &reference_item.input)
                 .display()
                 .to_string();
+            // 基準の指紋は「基準として処理した」ことまで含める（`match_color` の
+            // 役が変わると結果 JSON が変わる）
+            let reference_fp = fingerprint(reference_item)
+                .map(|fp| mix(fp, &[b"reference", mode.as_str().as_bytes()]));
             // **基準も `--jobs` の池の中で回す。** 外で呼ぶと、切り抜きの中の並列が
             // 既定の池（全コア）で走り、この 1 件だけ `--jobs` の上限を破る
-            let reference = || {
+            // **基準も `--jobs` の池の中で回す。** 外で呼ぶと、切り抜きの中の並列が
+            // 既定の池（全コア）で走り、この 1 件だけ `--jobs` の上限を破る
+            let (reference_report, mut probe) = in_pool(pool.as_ref(), || {
                 process(
-                    &spec.items[index],
+                    reference_item,
                     Some(ColourTask::Reference {
                         input: &reference_input,
                     }),
+                    reference_fp,
                 )
+            });
+            // 基準を測れたか。飛ばした基準は前回の結果が言う
+            let mut measured = if reference_report.skipped {
+                reference_report
+                    .result
+                    .as_ref()
+                    .and_then(ItemResult::match_color)
+                    .is_some_and(|m| m.status == "reference")
+            } else {
+                probe.is_some()
             };
-            let (reference_report, probe) = match pool.as_ref() {
-                Some(pool) => pool.install(reference),
-                None => reference(),
+            // 残りの項目の指紋は、基準の指紋と「基準を測れたか」に依る。基準を
+            // 差し替えれば全点がやり直しになり、前回測れなかった基準が今回
+            // 測れたなら、色を寄せずに書いた項目もやり直しになる
+            let item_fp = |item: &BatchItem, measured: bool| {
+                fingerprint(item).map(|fp| {
+                    mix(
+                        fp,
+                        &[
+                            b"item",
+                            mode.as_str().as_bytes(),
+                            &reference_fp.unwrap_or(0).to_le_bytes(),
+                            &[u8::from(measured)],
+                        ],
+                    )
+                })
             };
-            if probe.is_none() {
+            // **基準を飛ばしても、他に処理する項目があれば署名は要る。** 書き出さずに
+            // 基準をもう 1 度切り抜いて測る（1 枚ぶんの費用）。全点が飛ばせる
+            // 実行では回さない
+            if measured && probe.is_none() {
+                let others_pending = spec
+                    .items
+                    .iter()
+                    .enumerate()
+                    .any(|(i, item)| i != index && !unchanged(item, item_fp(item, true)));
+                if others_pending {
+                    probe = in_pool(pool.as_ref(), || {
+                        reference_probe(&base, &spec, index, placement, &reference_input)
+                    });
+                    measured = probe.is_some();
+                }
+            }
+            if !measured {
                 colour_warnings.push(colour_not_measured(&reference_input, &reference_report));
             }
             // 並びを保つため、基準の席には番号だけを置いて後で差し替える
@@ -175,7 +295,7 @@ pub fn run(args: &BatchArgs) -> Result<BatchReport> {
                     input: &reference_input,
                     apply: mode == batch::MatchColor::Apply,
                 });
-                Some(process(item, task).0)
+                Some(process(item, task, item_fp(item, measured)).0)
             };
             let rest: Vec<Option<BatchItemReport>> = match pool.as_ref() {
                 None => indexed.iter().map(run).collect(),
@@ -195,7 +315,7 @@ pub fn run(args: &BatchArgs) -> Result<BatchReport> {
     let rejected = results.iter().filter(|r| r.status == REJECTED).count();
     let with_warnings = results
         .iter()
-        .filter(|r| r.result.as_ref().is_some_and(|c| !c.warnings.is_empty()))
+        .filter(|r| r.result.as_ref().is_some_and(ItemResult::has_warnings))
         .count();
 
     // **セット統一の報告は指示についてのもの**なので、書き出しの結果より先に
@@ -203,6 +323,7 @@ pub fn run(args: &BatchArgs) -> Result<BatchReport> {
     let mut warnings = set_warnings;
     warnings.extend(colour_warnings);
     warnings.extend(manifest_warnings);
+    warnings.extend(state.as_ref().and_then(State::warning));
     warnings.extend(write_manifest(args, &results, failed)?);
 
     let placement = set.map(|set| SetPlacementReport {
@@ -219,11 +340,9 @@ pub fn run(args: &BatchArgs) -> Result<BatchReport> {
         clamped: results
             .iter()
             .filter(|r| {
-                r.result.as_ref().is_some_and(|c| {
-                    c.warnings
-                        .iter()
-                        .any(|w| w.code == WarningCode::SetScaleClamped)
-                })
+                r.result
+                    .as_ref()
+                    .is_some_and(|c| c.has_warning(WarningCode::SetScaleClamped))
             })
             .count(),
     });
@@ -247,6 +366,7 @@ pub fn run(args: &BatchArgs) -> Result<BatchReport> {
         failed,
         rejected,
         with_warnings,
+        skipped: results.iter().filter(|r| r.skipped).count(),
         dry_run: args.dry_run,
         set,
         warnings,
@@ -336,17 +456,16 @@ fn set_colour_report(
     choice: &ReferenceChoice,
     results: &[BatchItemReport],
 ) -> Option<SetColorReport> {
-    let blocks: Vec<&crate::report::MatchColorReport> = results
+    let blocks: Vec<MatchColorView> = results
         .iter()
-        .filter_map(|r| r.result.as_ref()?.match_color.as_ref())
+        .filter_map(|r| r.result.as_ref()?.match_color())
         .collect();
     let reference = blocks.iter().find(|b| b.role == "reference")?;
     if reference.status != "reference" {
         return None;
     }
-    let items: Vec<&&crate::report::MatchColorReport> =
-        blocks.iter().filter(|b| b.role == "item").collect();
-    let spread = |pick: fn(&crate::report::MatchColorReport) -> Option<f64>| {
+    let items: Vec<&MatchColorView> = blocks.iter().filter(|b| b.role == "item").collect();
+    let spread = |pick: fn(&MatchColorView) -> Option<f64>| {
         let values: Vec<f64> = items.iter().filter_map(|b| pick(b)).collect();
         let max = values.iter().copied().fold(0.0, f64::max);
         let mean = if values.is_empty() {
@@ -362,11 +481,7 @@ fn set_colour_report(
     let has = |code: WarningCode| {
         results
             .iter()
-            .filter(|r| {
-                r.result
-                    .as_ref()
-                    .is_some_and(|c| c.warnings.iter().any(|w| w.code == code))
-            })
+            .filter(|r| r.result.as_ref().is_some_and(|c| c.has_warning(code)))
             .count()
     };
     Some(SetColorReport {
@@ -384,6 +499,101 @@ fn set_colour_report(
         delta_e_before: spread(|b| b.delta_e_before),
         delta_e_after: spread(|b| b.delta_e_after),
     })
+}
+
+/// 建ててあればプールの上で 1 つの処理を回す。
+fn in_pool<R: Send>(pool: Option<&rayon::ThreadPool>, f: impl FnOnce() -> R + Send) -> R {
+    match pool {
+        Some(pool) => pool.install(f),
+        None => f(),
+    }
+}
+
+/// 指紋に部品を足す。
+fn mix(fingerprint: u64, parts: &[&[u8]]) -> u64 {
+    let mut hasher = Fnv64::default();
+    hasher.field(&fingerprint.to_le_bytes());
+    for part in parts {
+        hasher.field(part);
+    }
+    hasher.finish()
+}
+
+/// 項目の指紋（色の基準を除く）。何を材料にするかは [`crate::commands::batch_state`] の冒頭が言う。
+///
+/// **入力か指示の画像を読めなければ `None`**——その項目は飛ばさず記録もしない。
+/// 読めないことは切り抜きの側がその項目の失敗として報告する。
+fn item_fingerprint(
+    base: &Path,
+    item: &BatchItem,
+    defaults: &ItemSettings,
+    placement: Option<batch::SetPlacement>,
+    hashes: &FileHashes,
+) -> Option<u64> {
+    let settings = item.settings.merged_over(defaults);
+    let mut hasher = Fnv64::default();
+    hasher
+        .field(b"kiri batch item")
+        .field(env!("CARGO_PKG_VERSION").as_bytes())
+        .field(
+            batch::resolve(base, &item.output)
+                .display()
+                .to_string()
+                .as_bytes(),
+        )
+        // 設定は `Debug` の綴りで取る。版が変われば綴りも変わりうるが、版そのものを
+        // 指紋に入れてあるので、同じ版の中で同じ設定が同じ綴りになれば足りる
+        .field(format!("{settings:?}").as_bytes())
+        .field(
+            &hashes
+                .get(&batch::resolve(base, &item.input))?
+                .to_le_bytes(),
+        );
+    for (name, path) in [
+        ("trimap", &settings.trimap),
+        ("alpha_trimap", &settings.alpha_trimap),
+        ("fg_mask", &settings.fg_mask),
+        ("bg_mask", &settings.bg_mask),
+        ("model_path", &settings.model_path),
+    ] {
+        hasher.field(name.as_bytes());
+        match path {
+            Some(path) => hasher.field(&hashes.get(&batch::resolve(base, path))?.to_le_bytes()),
+            None => hasher.field(b"-"),
+        };
+    }
+    hasher.field(format!("{placement:?}").as_bytes());
+    Some(hasher.finish())
+}
+
+/// 飛ばした基準の署名を、書き出さずに取り直す。
+///
+/// 色を寄せる項目は基準の署名を要るが、署名は記録に残していない（8KB の
+/// 数値の塊で、記録を項目数ぶん太らせる）。基準は決まった入力と設定から
+/// 決まった署名になるので、切り抜き直せば同じものが得られる。
+fn reference_probe(
+    base: &Path,
+    spec: &batch::BatchSpec,
+    index: usize,
+    placement: Option<batch::SetPlacement>,
+    reference_input: &str,
+) -> Option<ColourProbe> {
+    let item = &spec.items[index];
+    let input = batch::resolve(base, &item.input);
+    let output = batch::resolve(base, &item.output);
+    let settings = item.settings.merged_over(&spec.defaults);
+    panic_guard::catch(|| {
+        let mut args = to_cutout_args(base, &input, &output, &settings, true, true)?;
+        attach_set(&mut args, placement)?;
+        cutout::run_in_set(
+            &args,
+            Some(ColourTask::Reference {
+                input: reference_input,
+            }),
+        )
+    })
+    .ok()
+    .and_then(|(_, probe)| probe)
 }
 
 /// 全項目を（建ててあればプールの上で）回す。
@@ -632,7 +842,7 @@ fn write_manifest(
         .filter_map(|r| {
             r.result.as_ref().map(|c| ManifestItem {
                 input: r.input.clone(),
-                outputs: c.outputs.clone(),
+                outputs: c.outputs_json(),
             })
         })
         .collect();

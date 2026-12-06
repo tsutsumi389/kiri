@@ -349,12 +349,32 @@ pub fn write_encoded(path: &Path, bytes: &[u8]) -> Result<()> {
             std::fs::create_dir_all(parent)?;
         }
     }
-    std::fs::write(path, bytes).map_err(|e| {
+    write_atomically(path, bytes).map_err(|e| {
         Error::new(
             ErrorCode::OutputWriteFailed,
             format!("{} に書き出せません: {e}", path.display()),
         )
     })
+}
+
+/// 同じディレクトリの一時ファイルへ書いてから、名前を付け替える。
+///
+/// **書きかけのファイルを出力先の名前で残さない。** そのまま書くと、途中で
+/// 止まった実行（電源、`kill`、容量切れ）が、先頭だけの壊れた画像を正しい名前で
+/// 置いていく。名前だけを見る後工程はそれを完成品として拾う。付け替えは
+/// 同じファイルシステムの中なら一度に起きるので、出力先には前のファイルか
+/// 書き終えたファイルのどちらかしか無い（`kiri batch --state` の再開もこれに頼る）。
+pub fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let temp = path.with_file_name(format!(".{name}.kiri-{}.tmp", std::process::id()));
+    let result = std::fs::write(&temp, bytes).and_then(|()| std::fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
 }
 
 fn encode_avif(image: &RgbaImage, opts: &SaveOptions) -> Result<Vec<u8>> {

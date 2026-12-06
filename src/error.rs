@@ -129,6 +129,8 @@ error_catalog! {
         => "並列実行の準備に失敗した",
     ManifestWriteFailed = "MANIFEST_WRITE_FAILED", General
         => "マニフェストを書き出せなかった",
+    StateWriteFailed = "STATE_WRITE_FAILED", General
+        => "batch --state の記録を書けなかった（1 件も処理する前に断るので、成果物は 1 つも書かれない）",
     // **exit 1 に置く。** 入力や引数を直せば通るとは限らず、どの分類にも
     // 当てはまらない。新しい番号を足すと「0 以外は失敗」以外の読み方を
     // している呼び出し側の分岐が全部変わるので、それはしない
@@ -227,6 +229,9 @@ error_catalog! {
         => "spec の構造が仕様に合わない",
     NoImagesFound = "NO_IMAGES_FOUND", Input
         => "lint に渡したディレクトリに、検査できる画像（jpg / jpeg / png / webp / avif）が 1 枚も無い",
+    StateInvalid = "STATE_INVALID", Input
+        => "batch --state に渡したファイルが kiri batch の記録として読めない（別のファイル、\
+            またはこの kiri が読めない書式の版）。1 件も処理する前に断る",
     SpecUnknownField = "SPEC_UNKNOWN_FIELD", Input
         => "spec に未知のキーがある（綴り違いの疑い）",
     ModelNotFound = "MODEL_NOT_FOUND", Input

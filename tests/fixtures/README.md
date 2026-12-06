@@ -29,14 +29,14 @@
 ## `webp/` — lossy の WebP
 
 **kiri は lossy の WebP を書けない**（エンコーダが libwebp（C）にしか無い）ので、
-入力の lossy 経路は外の道具で作った素材で確かめる（`tests/cli.rs` の
+入力の lossy 経路は外の道具で作った素材で確かめる（`tests/cli/webp.rs` の
 `a_lossy_webp_with_alpha_is_read_by_every_command` /
 `a_lossy_webp_with_an_icc_profile_is_converted`）。どちらも 96x96、数百バイト〜1.4KB。
 
 | ファイル | チャンク | 中身 |
 |---|---|---|
 | `lossy_alpha.webp` | VP8X + ALPH + VP8 | 透明な地に赤い円（縁はアンチエイリアス）。q80 |
-| `lossy_icc.webp` | VP8X + ICCP + VP8 | 白地に赤い矩形。ICC は kiri の sRGB プロファイルの赤と緑の原色を入れ替えたもの（名乗りは `kiri: R/G swapped`、`tests/cli.rs` の `swapped_primaries_icc` と同じ手順）。q80 |
+| `lossy_icc.webp` | VP8X + ICCP + VP8 | 白地に赤い矩形。ICC は kiri の sRGB プロファイルの赤と緑の原色を入れ替えたもの（名乗りは `kiri: R/G swapped`、`tests/cli/convert.rs` の `swapped_primaries_icc` と同じ手順）。q80 |
 
 Pillow 12.1.0（`features.check('webp')` が True）で作った。ICC の元は kiri 自身が
 PNG に埋める sRGB プロファイルなので、先に kiri で 1 枚書いてから渡す。
@@ -62,7 +62,7 @@ img = img.resize((96, 96), Image.LANCZOS)
 img.save(f"{out}/lossy_alpha.webp", "WEBP", lossless=False, quality=80, method=6)
 
 # 2) ICC 付き lossy: kiri の sRGB プロファイルの赤と緑の原色を入れ替えたもの
-#    （tests/cli.rs の swapped_primaries_icc と同じ手順）
+#    （tests/cli/convert.rs の swapped_primaries_icc と同じ手順）
 icc = bytearray(Image.open(srgb_png).info["icc_profile"])
 count = struct.unpack(">I", icc[128:132])[0]
 def entry(sig):

@@ -82,8 +82,17 @@ const UNPAINTED: u16 = u16::MAX;
 
 pub fn run(args: &ComposeArgs) -> Result<ComposeReport> {
     let started = Instant::now();
+    let spec = compose::load(&args.spec, args.profile)?;
+    run_spec(args, spec, started)
+}
+
+/// 読み終えた spec を組む。**`kiri batch` の `compose` も同じ 1 本を通る**
+/// （`commands::batch_compose`）。batch は項目ごとに層を差し替えた spec を
+/// 自分で組み立てて渡すので、読む段だけをここから外してある。
+///
+/// 素材とフォントのパスは `args.spec` の場所を基準に解く。
+pub fn run_spec(args: &ComposeArgs, spec: ComposeSpec, started: Instant) -> Result<ComposeReport> {
     let profile = args.profile;
-    let spec = compose::load(&args.spec, profile)?;
     // 素材のパスは **spec からの相対**で解く。実行時の作業ディレクトリに
     // 依らせると、同じ spec が置き場所によって別のものを読む
     let base = args.spec.parent().unwrap_or(Path::new(".")).to_path_buf();

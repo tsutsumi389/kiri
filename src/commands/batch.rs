@@ -15,6 +15,7 @@ use crate::cli::{
 };
 use crate::color::match_color;
 use crate::color::normalize::NormalizeMode;
+use crate::commands::batch_compose::Plan;
 use crate::commands::batch_state::{FileHashes, Fnv64, State};
 use crate::commands::cutout::{ColourProbe, ColourTask};
 use crate::commands::{cutout, output};
@@ -29,7 +30,7 @@ use crate::image_io::load;
 use crate::panic_guard;
 use crate::profile::{self, ExplicitOptions, PROFILE_NAMES};
 use crate::report::{
-    BatchItemReport, BatchReport, ErrorBody, ItemResult, ManifestItem, MatchColorView,
+    BatchItemReport, BatchReport, ErrorBody, ItemCompose, ItemResult, ManifestItem, MatchColorView,
     ReferenceSelectionReport, SCHEMA_VERSION, SetColorReport, SetPlacementReport, SetReport,
     SpreadReport,
 };
@@ -48,6 +49,9 @@ pub fn run(args: &BatchArgs) -> Result<BatchReport> {
     let started = Instant::now();
     let spec = batch::load(&args.spec)?;
     let base = batch::base_dir(&args.spec, args.base_dir.as_deref());
+    // **組むひな形は 1 枚も切り抜く前に全項目ぶん解く**（`batch_compose` の doc）。
+    // 項目ごとの上書きの誤りも、ここで spec の誤りとして断る
+    let compose = Plan::new(&spec, &base)?;
     // **1 件も処理する前に目録の上書き可否を問う。** 書き終えてから断ると、
     // 数百点を書いた後に `OUTPUT_EXISTS` が `Err` として返り、`BatchReport` が
     // 丸ごと捨てられる——利用者に残るのはエラー 1 行だけで、何枚書かれたのかも
@@ -102,9 +106,25 @@ pub fn run(args: &BatchArgs) -> Result<BatchReport> {
     // 1 枚の差し替えで T が動けば全点の指紋が変わり、セット全体がやり直しになる。
     // 古い T で書いた項目を飛ばすと、揃えたはずのセットに 2 つの基準が混ざる
     let placement = set.as_ref().map(|s| s.placement);
+    // 項目の位置。`compose` の計画は spec の並びで持っている
+    let index_of = |item: &BatchItem| -> usize {
+        spec.items
+            .iter()
+            .position(|i| std::ptr::eq(i, item))
+            .expect("spec の項目")
+    };
     let fingerprint = |item: &BatchItem| -> Option<u64> {
         state.as_ref()?;
-        item_fingerprint(&base, item, &spec.defaults, placement, &hashes)
+        let fp = item_fingerprint(&base, item, &spec.defaults, placement, &hashes)?;
+        // **組むひな形も指紋に入れる。** layout・上書き・素材・字体のファイルの
+        // どれかが動けば、その項目は切り抜きからやり直す
+        match compose.as_ref() {
+            None => Some(fp),
+            Some(plan) => Some(mix(
+                fp,
+                &[&plan.fingerprint(index_of(item), &hashes)?.to_le_bytes()],
+            )),
+        }
     };
     let unchanged = |item: &BatchItem, fp: Option<u64>| -> bool {
         match (state.as_ref(), fp) {
@@ -138,6 +158,7 @@ pub fn run(args: &BatchArgs) -> Result<BatchReport> {
                     },
                     skipped: true,
                     result: Some(ItemResult::Recorded(record.result.clone())),
+                    compose: record.compose.clone().map(ItemCompose::Recorded),
                     error: None,
                 };
                 return (report, None);
@@ -166,25 +187,42 @@ pub fn run(args: &BatchArgs) -> Result<BatchReport> {
         };
 
         let report = match outcome {
-            Ok(report) => BatchItemReport {
-                input: input.display().to_string(),
-                output: output_key,
-                // **不合格も `result` を通常どおり入れる。** 処理は成功していて
-                // 成果物も書かれているので、`status` の綴りだけで区別する
-                status: match report.compliance.as_ref() {
-                    Some(c) if !c.passed => REJECTED,
-                    _ => "ok",
-                },
-                skipped: false,
-                result: Some(ItemResult::fresh(report)),
-                error: None,
-            },
+            Ok(report) => {
+                // **切り抜けた項目だけを組む。** 差し込む切り抜きが無ければ組めない
+                let composed = compose
+                    .as_ref()
+                    .map(|plan| plan.run(index_of(item), force, args.dry_run));
+                let cutout_rejected = report.compliance.as_ref().is_some_and(|c| !c.passed);
+                // **組めなかった 1 枚があれば、項目は失敗である。** 頼まれた成果物が
+                // 揃っていないので `succeeded` に数えず、記録もしない（次の実行で
+                // やり直す）。理由は最初に失敗した 1 枚の error が言う
+                let compose_error = composed.iter().flatten().find_map(|c| c.error.clone());
+                let compose_rejected = composed.iter().flatten().any(|c| c.status == REJECTED);
+                BatchItemReport {
+                    input: input.display().to_string(),
+                    output: output_key,
+                    // **不合格も `result` を通常どおり入れる。** 処理は成功していて
+                    // 成果物も書かれているので、`status` の綴りだけで区別する
+                    status: if compose_error.is_some() {
+                        "error"
+                    } else if cutout_rejected || compose_rejected {
+                        REJECTED
+                    } else {
+                        "ok"
+                    },
+                    skipped: false,
+                    result: Some(ItemResult::fresh(report)),
+                    compose: composed.map(ItemCompose::Fresh),
+                    error: compose_error,
+                }
+            }
             Err(e) => BatchItemReport {
                 input: input.display().to_string(),
                 output: output_key,
                 status: "error",
                 skipped: false,
                 result: None,
+                compose: None,
                 error: Some(ErrorBody::from(&e)),
             },
         };
@@ -315,7 +353,10 @@ pub fn run(args: &BatchArgs) -> Result<BatchReport> {
     let rejected = results.iter().filter(|r| r.status == REJECTED).count();
     let with_warnings = results
         .iter()
-        .filter(|r| r.result.as_ref().is_some_and(ItemResult::has_warnings))
+        .filter(|r| {
+            r.result.as_ref().is_some_and(ItemResult::has_warnings)
+                || r.compose.as_ref().is_some_and(ItemCompose::has_warnings)
+        })
         .count();
 
     // **セット統一の報告は指示についてのもの**なので、書き出しの結果より先に
@@ -839,6 +880,9 @@ fn write_manifest(
     }
     let items = results
         .iter()
+        // **失敗した項目は載せない。** 組めなかった 1 枚がある項目は切り抜きを
+        // 書いていても失敗に数えるので、警告の「成功した N 件だけ」と数を合わせる
+        .filter(|r| r.status != "error")
         .filter_map(|r| {
             r.result.as_ref().map(|c| ManifestItem {
                 input: r.input.clone(),

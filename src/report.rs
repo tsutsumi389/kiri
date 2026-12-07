@@ -43,7 +43,7 @@ pub struct ErrorReport {
     pub error: ErrorBody,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ErrorBody {
     pub code: ErrorCode,
     pub message: String,
@@ -1190,8 +1190,77 @@ pub struct BatchItemReport {
     pub skipped: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<ItemResult>,
+    /// spec の `compose` で組んだ 1 枚ずつ（Phase 49）。**spec に `compose` が
+    /// 無い実行と、切り抜きに失敗した項目ではキーごと現れない**
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compose: Option<ItemCompose>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorBody>,
+}
+
+/// batch の 1 項目で組んだ 1 枚（`results[].compose[]`）。
+#[derive(Debug, Serialize)]
+pub struct BatchComposeReport {
+    /// spec の `compose[].name`
+    pub name: String,
+    /// 書いた先（置換と解決を済ませたパス）
+    pub output: String,
+    /// `"ok"` / `"rejected"` / `"error"` / `"planned"`（`--dry-run` で組まなかった）
+    pub status: &'static str,
+    /// `kiri compose --json` の結果そのもの
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<Box<ComposeReport>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<ErrorBody>,
+}
+
+/// `results[].compose`。飛ばした項目は前回の並びをそのまま返す（`ItemResult` と同じ理由）。
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum ItemCompose {
+    Fresh(Vec<BatchComposeReport>),
+    Recorded(OrderedJson),
+}
+
+impl ItemCompose {
+    pub fn to_json(&self) -> OrderedJson {
+        match self {
+            ItemCompose::Fresh(reports) => OrderedJson::of(reports),
+            ItemCompose::Recorded(json) => json.clone(),
+        }
+    }
+
+    /// 書いたファイルのパスと大きさ。**書けた 1 枚だけ**（失敗と `planned` は書いていない）
+    pub fn output_files(&self) -> Vec<(String, u64)> {
+        let json = self.to_json().to_value();
+        json.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|c| {
+                let output = &c["result"]["output"];
+                if c["result"]["dry_run"].as_bool() != Some(false) {
+                    return None;
+                }
+                Some((
+                    output["path"].as_str()?.to_string(),
+                    output["bytes"].as_u64()?,
+                ))
+            })
+            .collect()
+    }
+
+    pub fn has_warnings(&self) -> bool {
+        self.to_json()
+            .to_value()
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|c| {
+                c["result"]["warnings"]
+                    .as_array()
+                    .is_some_and(|w| !w.is_empty())
+            })
+    }
 }
 
 /// batch の 1 項目の `result`。

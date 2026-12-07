@@ -18,9 +18,10 @@ use kiri::cutout::subject::TILT_SHAPE_MIN_FILL;
 use kiri::cutout::{Confidence, OptimizeFixed, bbox_argument};
 use kiri::error::{Error, ErrorCode, ErrorKind, Result};
 use kiri::report::{
-    BackgroundReport, BatchReport, ComplianceReport, ComposeReport, CutoutReport, ErrorReport,
-    InfoReport, LintBatchReport, LintReport, ModelReport, OptimizeReport, ProcessReport,
-    RotateReport, SchemaReport, SegmentReport, SettingsReport, SubjectReport,
+    BackgroundReport, BatchComposeReport, BatchReport, ComplianceReport, ComposeReport,
+    CutoutReport, ErrorReport, InfoReport, ItemCompose, LintBatchReport, LintReport, ModelReport,
+    OptimizeReport, ProcessReport, RotateReport, SchemaReport, SegmentReport, SettingsReport,
+    SubjectReport,
 };
 use kiri::warning::Warning;
 
@@ -963,6 +964,9 @@ fn print_batch(report: &BatchReport) {
                     human_bytes(out["bytes"].as_u64().unwrap_or_default())
                 );
             }
+            for (path, bytes) in item.compose.iter().flat_map(|c| c.output_files()) {
+                println!("= {path}  {}  (前回のまま)", human_bytes(bytes));
+            }
             continue;
         }
         match (item.result.as_ref().and_then(|r| r.as_fresh()), &item.error) {
@@ -1000,6 +1004,9 @@ fn print_batch(report: &BatchReport) {
                         eprintln!("         {hint}");
                     }
                 }
+                if let Some(ItemCompose::Fresh(composed)) = &item.compose {
+                    print_batch_compose(&item.input, composed);
+                }
             }
             (_, Some(e)) => {
                 println!("x {}  失敗", item.input);
@@ -1032,6 +1039,52 @@ fn print_batch(report: &BatchReport) {
         report.with_warnings,
         report.elapsed_ms
     );
+}
+
+/// spec の `compose` で組んだ 1 枚ずつを、切り抜きの行の後に並べる。
+///
+/// 印は切り抜きの行と同じ規則（`R` 不合格 / `!` 警告 / `x` 失敗）で、
+/// **組んだ 1 枚それぞれに付ける**。項目の印は切り抜きの警告を指すので、
+/// 組んだ側の失敗をそこへ混ぜない。
+fn print_batch_compose(input: &str, composed: &[BatchComposeReport]) {
+    for c in composed {
+        match (&c.result, &c.error) {
+            (Some(r), _) => {
+                let mark = match (c.status, r.warnings.is_empty()) {
+                    (kiri::commands::batch::REJECTED, _) => "R",
+                    (_, true) => " ",
+                    (_, false) => "!",
+                };
+                println!(
+                    "{mark} {}  {}x{}  {}  (compose {})",
+                    r.output.path,
+                    r.output.width,
+                    r.output.height,
+                    human_bytes(r.output.bytes),
+                    c.name
+                );
+                for w in &r.warnings {
+                    eprintln!("  警告 [{input} / {}]: {}", c.name, w.message);
+                    if let Some(hint) = &w.hint {
+                        eprintln!("         {hint}");
+                    }
+                }
+            }
+            (None, Some(e)) => {
+                println!("x {}  失敗  (compose {})", c.output, c.name);
+                eprintln!(
+                    "  エラー [{input} / {}]: {}: {}",
+                    c.name,
+                    e.code.as_str(),
+                    e.message
+                );
+                if let Some(hint) = &e.hint {
+                    eprintln!("         {hint}");
+                }
+            }
+            (None, None) => println!("  [dry-run] {}  (compose {})", c.output, c.name),
+        }
+    }
 }
 
 /// 主体候補の位置を 1 行で出す。

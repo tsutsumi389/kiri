@@ -23,6 +23,40 @@ pub struct BatchSpec {
     #[serde(default)]
     pub defaults: ItemSettings,
     pub items: Vec<BatchItem>,
+    /// 切り抜いた後に組む 1 枚のひな形（Phase 49）。**書かなければ何も変わらない。**
+    ///
+    /// `defaults` の中ではなく最上位に置く。ひな形は項目の設定ではなく、
+    /// 「全項目について組むもの」の宣言である。項目ごとの違い（文字、出力先、
+    /// 組まない）は `items[].compose` が名前で引いて書く
+    #[serde(default)]
+    pub compose: Vec<ComposeTemplate>,
+}
+
+/// `compose` の 1 本。**組み方そのものは `layout` の compose spec が持つ。**
+///
+/// ここに書くのは、項目ごとに何を差し替えるか（`subject`）と、`kiri compose` の
+/// フラグにあたるものだけである。フラグを spec の形に写したのは `fail_on` /
+/// `max_bytes` を項目の設定へ写したのと同じ理由で、spec の中で完結させるため。
+#[derive(Debug, Deserialize, Clone)]
+pub struct ComposeTemplate {
+    /// `items[].compose` から引く名前。spec の中で重ねられない
+    pub name: String,
+    /// compose の spec。`input` と同じく仕様ファイルの場所を基準に解く。
+    /// **その中の素材とフォントのパスは、今までどおり layout の場所を基準に解く**
+    pub layout: PathBuf,
+    /// 書く先。`{stem}`（項目の `output` の stem）と `{name}` を置換する
+    pub output: String,
+    /// 項目の切り抜き結果を `source` に差し込む画像の層の `id`。
+    /// 省けば何も差し込まない（layout の素材のまま組む）
+    pub subject: Option<String>,
+    /// `kiri compose --profile` と同じ綴り
+    pub profile: Option<String>,
+    /// `kiri compose --fail-on` と同じ書式（cutout の `fail_on` とは指標が別）
+    pub fail_on: Option<String>,
+    pub quality: Option<f32>,
+    pub effort: Option<u8>,
+    pub background: Option<String>,
+    pub flatten: Option<bool>,
 }
 
 /// セット内でスケールと余白を揃える指定。
@@ -253,6 +287,11 @@ impl SetPlacement {
 pub struct BatchItem {
     pub input: PathBuf,
     pub output: PathBuf,
+    /// 最上位の `compose` のひな形ごとの、この項目だけの違い。鍵はひな形の
+    /// `name`、値は `false`（この項目では組まない）か `{"layers": ..., "output": ...}`。
+    /// 中身を解くのは `commands::batch_compose`（ひな形と突き合わせないと検査できない）
+    #[serde(default)]
+    pub compose: Option<serde_json::Map<String, serde_json::Value>>,
     #[serde(flatten)]
     pub settings: ItemSettings,
 }
@@ -524,7 +563,21 @@ const SETTING_KEYS: &[&str] = &[
     "formats",
     "naming",
 ];
-const ROOT_KEYS: &[&str] = &["set", "defaults", "items"];
+const ROOT_KEYS: &[&str] = &["set", "defaults", "items", "compose"];
+
+/// 最上位の `compose[]` の 1 本に書けるキー。
+pub const COMPOSE_KEYS: &[&str] = &[
+    "name",
+    "layout",
+    "output",
+    "subject",
+    "profile",
+    "fail_on",
+    "quality",
+    "effort",
+    "background",
+    "flatten",
+];
 
 /// `set` の中に書けるキー。**`SETTING_KEYS` は増えない**——`set` は項目の
 /// 設定ではなく最上位の指定なので、`defaults` や項目に書かれたら未知のキーである。
@@ -669,9 +722,24 @@ fn validate_keys(raw: &serde_json::Value) -> Result<()> {
         }
     }
 
+    if let Some(compose) = object.get("compose") {
+        let templates = compose.as_array().ok_or_else(|| {
+            Error::new(ErrorCode::SpecInvalid, "compose は配列である必要があります")
+                .with_hint("[{\"name\": \"banner\", \"layout\": \"banner.json\", \"output\": \"out/{stem}_banner.jpg\"}] の形で書いてください")
+        })?;
+        for (i, template) in templates.iter().enumerate() {
+            let location = format!("compose[{i}]");
+            check(
+                expect_object(template, &location)?.keys(),
+                COMPOSE_KEYS,
+                &location,
+            )?;
+        }
+    }
+
     let items = object.get("items").and_then(|v| v.as_array());
     let mut item_keys: Vec<&str> = SETTING_KEYS.to_vec();
-    item_keys.extend_from_slice(&["input", "output"]);
+    item_keys.extend_from_slice(&["input", "output", "compose"]);
     for (i, item) in items.into_iter().flatten().enumerate() {
         let location = format!("items[{i}]");
         check(

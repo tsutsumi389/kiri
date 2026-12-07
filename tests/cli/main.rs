@@ -166,6 +166,7 @@ fn fields_of(v: &Value) -> Vec<Value> {
 
 mod auto;
 mod batch;
+mod batch_compose;
 mod canvas;
 mod constraints;
 mod contract;

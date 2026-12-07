@@ -43,7 +43,8 @@ x broken.jpg  失敗
 `derive` / `sizes` / `formats` / `naming`）。
 
 最上位に書けるのは `defaults` / `items` と、セット全体を 1 つの基準で揃える
-[`set`](#セット内でスケールと余白を揃えるset) の 3 つだけである（`set` は
+[`set`](#セット内でスケールと余白を揃えるset)、切り抜いた商品ごとに 1 枚を組む
+[`compose`](#切り抜いた商品ごとに-1-枚を組むcompose) の 4 つだけである（`set` は
 [色と露出](#セット内で色と露出を揃えるsetmatch_color)も揃えられる）。
 
 `trimap` / `alpha_trimap` / `fg_mask` / `bg_mask` は画像のパスで、`input` と同じく
@@ -487,6 +488,152 @@ $ kiri batch spec.json --state run.state
 | `set`（`align: bbox` + `match_color: apply`）初回 | 12.7 秒 |
 | 同じ `set` の spec を流し直す | 2.1 秒 |
 | 基準でない 1 点を差し替える（中央値は動かず、59 点を飛ばす） | 2.7 秒 |
+
+## 切り抜いた商品ごとに 1 枚を組む（`compose`）
+
+バナーや見出し画像を商品の数だけ作るなら、最上位の `compose` にひな形を書く。
+**項目を切り抜き終えたその場で、切り抜いた出力を商品の層へ差し込んだ 1 枚を
+[`kiri compose`](08-compose.md) と同じ道で組む。** 1 枚ずつ `kiri compose` を呼び、
+そのたびに layout をコピーして素材のパスと文字を書き換える必要が無くなる。
+
+```json
+{
+  "defaults": { "canvas": "1000x1000", "format": "png" },
+  "compose": [
+    { "name": "banner", "layout": "layouts/banner.json", "subject": "subject",
+      "output": "out/{stem}_banner.jpg", "fail_on": "default" }
+  ],
+  "items": [
+    { "input": "p1.jpg", "output": "out/p1.png",
+      "compose": { "banner": { "layers": { "heading": { "lines": ["春の新作", "リネンシャツ"] } } } } },
+    { "input": "p2.jpg", "output": "out/p2.png",
+      "compose": { "banner": { "layers": { "heading": { "lines": ["定番", "コットンパンツ"] } } } } },
+    { "input": "p3.jpg", "output": "out/p3.png", "compose": { "banner": false } }
+  ]
+}
+```
+
+```
+$ kiri batch spec.json
+  out/p1.png  1000x1000  412.0 KB
+  out/p1_banner.jpg  1280x670  98.1 KB  (compose banner)
+  out/p2.png  1000x1000  388.3 KB
+  out/p2_banner.jpg  1280x670  95.7 KB  (compose banner)
+  out/p3.png  1000x1000  401.9 KB
+```
+
+`layout` は普通の compose の spec である。**その中の素材とフォントのパスは、
+今までどおり layout の場所を基準に解く。** `subject` に名指した画像の層は `source` を
+書かなくてよい（書いても項目ごとに切り抜きの出力へ差し替わる）。
+
+### ひな形（最上位の `compose[]`）
+
+| キー | 必須 | 意味 |
+|---|---|---|
+| `name` | ○ | `items[].compose` が引く名前。spec の中で重ねられない |
+| `layout` | ○ | compose の spec。`input` と同じく仕様ファイルの場所を基準に解く |
+| `output` | ○ | 書く先。`{stem}`（項目の `output` の stem）と `{name}` を置換する |
+| `subject` | | 切り抜きの出力を `source` に差し込む画像の層の `id`。省けば何も差し込まない |
+| `profile` | | `kiri compose --profile` と同じ（`note`）。cutout の `profile` とは別の表 |
+| `fail_on` | | `kiri compose --fail-on` と同じ書式。cutout の `fail_on` とは指標が別 |
+| `quality` / `effort` / `background` / `flatten` | | `kiri compose` の同名のフラグと同じ |
+
+ひな形は何本でも並べられ、全項目について全部を組む（`{name}` を `output` に入れれば、
+ひな形ごとに別の名前になる）。
+
+### 項目ごとの違い（`items[].compose`）
+
+鍵はひな形の `name` で、値は次のどちらか。書かなければひな形のまま組む。
+
+- `false`——この項目では組まない
+- `{"layers": {...}, "output": "..."}`——どちらも省ける
+
+`layers` は**層の `id` で引いて、書いたキーだけを上書きする**（文字の `lines` や
+`size`、図形の `color`、画像の `rect` など、その層に書けるキーなら何でも）。`null` を
+書けばキーを消す（layout の既定に戻す）。`output` はひな形の `output` より強い。
+
+- 上書きに書いた `source` と `font.path` は、**batch の spec の場所**を基準に解く
+  （`input` と同じ）。layout の場所ではない
+- `id` と `type` は書き換えられない。`subject` の層の `source` も書けない
+  （その項目の切り抜きが入る場所である）
+- 層の検査は単体の `kiri compose` と同じ関門を通る。書けないキーは
+  `SPEC_UNKNOWN_FIELD`、値の誤りは `SPEC_INVALID`
+
+### 1 枚も切り抜く前に断るもの
+
+ひな形と項目ごとの上書きは、**全項目ぶんを組み立てて検査するところまで、1 枚も
+切り抜く前に済ませる。** 項目を処理しながら見つけると、同じ 1 つの誤りが項目数ぶんの
+失敗になって返り、しかも切り抜きの時間を払った後になる。どれも exit 3（`SPEC_*`）か
+exit 2 で、何も書かない。
+
+| 誤り | code |
+|---|---|
+| 無い層の `id` を引いた・`subject` が無い層か画像でない層・`id` / `type` を書き換えた | `SPEC_INVALID` |
+| 無いひな形の名前・ひな形や上書きに書けないキー・層に書けないキー | `SPEC_UNKNOWN_FIELD` |
+| `layout` が読めない / JSON でない | `SPEC_UNREADABLE` / `SPEC_INVALID_JSON` |
+| `output` に `{stem}` / `{name}` 以外の置換子 | `SPEC_INVALID` |
+| 書く先が他の 1 枚か、どれかの項目の `output` と重なる | `SIDE_OUTPUT_CONFLICT` |
+| 書く先の拡張子から形式が分からない | `UNKNOWN_OUTPUT_FORMAT` |
+| `profile` / `fail_on` / `quality` / `effort` / `background` の値 | `UNKNOWN_PROFILE` / `INVALID_FAIL_ON` / `INVALID_QUALITY` / `INVALID_EFFORT` / `INVALID_COLOR` |
+| 最上位の `compose` が無いのに項目が `compose` を書いた | `SPEC_INVALID` |
+
+**字体が見つかるかと素材が読めるかは、組むときにしか分からない**ので、項目ごとの
+失敗になる（`FONT_NOT_FOUND` など）。
+
+### 結果
+
+項目ごとに `results[].compose[]` が付く。並びはひな形の並びで、`false` で組まなかった
+ひな形は載らない。**spec に `compose` が無い実行と、切り抜きに失敗した項目では
+キーごと現れない。**
+
+```json
+"compose": [
+  { "name": "banner", "output": "out/p1_banner.jpg", "status": "ok",
+    "result": { "schema_version": 2, "spec": "layouts/banner.json", "canvas": { ... },
+                "output": { "path": "out/p1_banner.jpg", ... }, "layers": [ ... ], ... } }
+]
+```
+
+| `status` | 意味 |
+|---|---|
+| `ok` | 組んで書いた。`result` は `kiri compose --json` の結果そのもの |
+| `rejected` | 組んで書いたが、ひな形の `fail_on` に触れた（`result.compliance` が言う） |
+| `error` | 組めなかった。`error` が理由を言う。書いていない |
+| `planned` | `--dry-run`。組まず、書く先だけを返す（差し込む切り抜きがまだ書かれていないため） |
+
+**項目の `status` は、組んだ 1 枚まで含めた項目全体の結果である。**
+
+- 組めなかった 1 枚が 1 つでもあれば、項目は `error` になり `failed` に数える。
+  切り抜きの `result` は残し、項目の `error` には最初に失敗した 1 枚の `error` が入る。
+  頼まれた成果物が揃っていないので `succeeded` には数えず、`--manifest` にも載せない
+- 失敗が無く、切り抜きか組んだ 1 枚のどれかが不合格なら `rejected`（exit 5）
+- `with_warnings` は、組んだ 1 枚の警告も数える
+
+テキスト出力では、組んだ 1 枚が切り抜きの行の後に `(compose <name>)` を添えて並ぶ。
+印（`R` / `!` / `x`）は組んだ 1 枚ごとに付く。
+
+### `--state` との関係
+
+組んだ 1 枚も項目の一部として記録し、飛ばした項目は前回の `compose` をそのまま返す。
+指紋には次が加わり、どれかが動けばその項目を**切り抜きから**やり直す。
+
+- 上書きを当てた後の layout（layout のファイルを書き換えた・上書きを変えた）
+- ひな形の `name` / `output` / `profile` / `fail_on` / `quality` / `effort` / `background` / `flatten`
+- 差し込んだ切り抜き以外の素材と、`font.path` で指した字体のファイルの中身
+
+**family だけで指した字体（システムの字体）は見ない。** 字体を入れ替えても飛ばすので、
+入れ替えた後は記録を消すか、`font.path` でファイルを指す。組んだ 1 枚が消えていれば、
+その項目はやり直しになる。
+
+### 組まないもの
+
+- `kiri compose` の `--preview` / `--free-regions` / `--size-range` はひな形に書けない。
+  どれも 1 枚の構図を決めるための道具で、数百点に一律で付けるものではない。
+  layout を決める段で `kiri compose` を直接使う
+- 組んだ 1 枚から派生（`derive` / `sizes`）は作らない。単体の compose と同じく、
+  要るなら `kiri convert` / `kiri resize` へ渡す
+- 切り抜かずに組むだけの batch は無い。切り抜き済みの素材を並べるなら、
+  `kiri compose` を素材ごとに呼ぶ
 
 ## AIエージェントからの使い方
 

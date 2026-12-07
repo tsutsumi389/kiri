@@ -268,6 +268,7 @@ P1「性能」9 件 = Phase 14〜16）の中身は §5 にある。
 | 出力の契約を panic と壊れた入力から守る | 45 |
 | 数百点の batch を止まっても続きから流す（`--state`） | 46 |
 | 引数の誤りも `--json` なら JSON で返す | 48 |
+| 切り抜いた商品ごとに batch の spec から 1 枚を組む（`compose`） | 49 |
 
 ### 段の記録に残っている的
 
@@ -320,3 +321,4 @@ P1「性能」9 件 = Phase 14〜16）の中身は §5 にある。
 | 27 | Phase 46: batch を途中から再開し、変えた項目だけを流し直す（`--state`） | [27-phase-46.md](phases/27-phase-46.md) |
 | 28 | Phase 47: 依存の基準を CI で機械に守らせる（cargo-deny と `*-sys` の検査） | [28-phase-47.md](phases/28-phase-47.md) |
 | 29 | Phase 48: 引数の誤りも `--json` なら JSON で返す | [29-phase-48.md](phases/29-phase-48.md) |
+| 30 | Phase 49: 切り抜いた商品ごとに batch の spec から 1 枚を組む（`compose`） | [30-phase-49.md](phases/30-phase-49.md) |

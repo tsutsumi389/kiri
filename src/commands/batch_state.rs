@@ -58,6 +58,10 @@ pub struct Record {
     /// その項目の `result` をそのまま（欄の並びを保って）持つ。飛ばした項目の
     /// `results[].result` になる
     pub result: OrderedJson,
+    /// spec の `compose` で組んだ結果（`results[].compose`）。組まない spec では無い。
+    /// **無い記録も読める**——Phase 49 より前の記録は書式の版を上げずにそのまま使う
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compose: Option<OrderedJson>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -224,12 +228,15 @@ impl State {
             output: item.output.clone(),
             fingerprint: spell(fingerprint),
             status: item.status.to_string(),
+            // 組んだ 1 枚も「書いたファイル」に入れる。消えていれば飛ばさない
             files: result
                 .output_files()
                 .into_iter()
+                .chain(item.compose.iter().flat_map(|c| c.output_files()))
                 .map(|(path, bytes)| FileRecord { path, bytes })
                 .collect(),
             result: result.to_json(),
+            compose: item.compose.as_ref().map(|c| c.to_json()),
         };
         let written = serde_json::to_string(&record)
             .map_err(|e| e.to_string())

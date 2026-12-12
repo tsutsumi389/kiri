@@ -646,6 +646,8 @@ pub fn finish(
         dry_run: opts.dry_run,
         // 回転は rotate コマンドだけが後から埋める
         rotate: None,
+        // 切り出しは crop コマンドだけが後から埋める
+        crop: None,
         elapsed_ms: started.elapsed().as_millis(),
         warnings,
     })

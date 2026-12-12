@@ -26,8 +26,8 @@ pub use options::{ColorOpts, OutputOpts, SegmentOpts, parse_derive};
 pub use parse::{
     MAX_SMOOTH_CONTOUR, Polygon, REFLECT_GAP_MAX, REFLECT_HEIGHT_MAX, ROTATE_AUTO, RotateArg,
     SHADOW_BLUR_MAX, finite, non_negative, parse_bbox, parse_fail_on, parse_free_margin,
-    parse_hex_color, parse_max_bytes, parse_offset, parse_point, parse_polygon, parse_rotate,
-    parse_size, reflect_gap_px, reflect_height_px, shadow_blur_px, smooth_contour_px,
+    parse_hex_color, parse_max_bytes, parse_offset, parse_point, parse_polygon, parse_rect,
+    parse_rotate, parse_size, reflect_gap_px, reflect_height_px, shadow_blur_px, smooth_contour_px,
     unit_interval,
 };
 
@@ -60,6 +60,10 @@ pub enum Command {
     Resize(ResizeArgs),
     /// 画像を回転する
     Rotate(RotateArgs),
+    /// 矩形を切り出し、寸法を合わせて書く（透過は市松模様の上にも重ねられる）
+    Crop(CropArgs),
+    /// 切り抜きの結果を正解アルファと突き合わせ、欠けと漏れを測る
+    Compare(CompareArgs),
     /// 背景を透過して商品を切り抜く
     //
     // **箱に入れているのは大きさのためである。** `CutoutArgs` は他のサブコマンドの
@@ -108,7 +112,8 @@ pub enum Command {
 /// clap に候補として持たせるために定数で置く（`PROFILE_NAMES` と同じ事情）。
 /// `Command` に足してここを忘れた日は、`schema_accepts_every_command_name` が落ちる
 pub const SCHEMA_COMMANDS: &[&str] = &[
-    "info", "convert", "resize", "rotate", "cutout", "batch", "compose", "lint", "model", "schema",
+    "info", "convert", "resize", "rotate", "crop", "compare", "cutout", "batch", "compose", "lint",
+    "model", "schema",
 ];
 
 /// `kiri schema` の引数。
@@ -238,6 +243,72 @@ pub struct RotateArgs {
 
     #[command(flatten)]
     pub out: OutputOpts,
+}
+
+#[derive(Args, Debug)]
+pub struct CropArgs {
+    /// 入力画像（JPEG / PNG / WebP）
+    pub input: PathBuf,
+
+    /// 切り出す矩形 x1,y1,x2,y2（画素、両端を含む。EXIF の向きを適用した後の座標）。省くと画像全体。画像からはみ出す矩形は詰めずに断る
+    #[arg(long, value_parser = parse_rect, value_name = "X1,Y1,X2,Y2")]
+    pub rect: Option<[u32; 4]>,
+
+    /// 切り出した後の幅(px)。height と併せて枠を指定する
+    #[arg(long)]
+    pub width: Option<u32>,
+
+    /// 切り出した後の高さ(px)。width と併せて枠を指定する
+    #[arg(long)]
+    pub height: Option<u32>,
+
+    /// 枠への当てはめ方。width か height の一方だけを指定した場合は無視される
+    #[arg(long, value_enum, default_value_t = FitMode::Contain)]
+    pub fit: FitMode,
+
+    /// 切り出した範囲より大きくすることを許す（小さな範囲を拡大して見るとき）
+    #[arg(long)]
+    pub allow_upscale: bool,
+
+    /// 透過を 8px の市松模様（白と薄い灰色）の上に重ね、不透明にする。切り抜きの縁に残った背景を目で確かめるためのもので、単色に重ねるなら--background と --flatten を使う
+    #[arg(long, conflicts_with = "flatten")]
+    pub checker: bool,
+
+    #[command(flatten)]
+    pub color: ColorOpts,
+
+    #[command(flatten)]
+    pub out: OutputOpts,
+}
+
+#[derive(Args, Debug)]
+pub struct CompareArgs {
+    /// 突き合わせる出力画像（cutout の結果。透過のある PNG / WebP）
+    pub input: PathBuf,
+
+    /// 正解アルファ（入力画像と同じ寸法のグレースケール。255 = 商品）
+    #[arg(long, value_name = "PATH")]
+    pub truth: PathBuf,
+
+    /// 正解のうち出力に写った矩形 x1,y1,x2,y2（入力画像の画素、両端を含む）。cutout の結果の outputs[].source_rect をそのまま渡す
+    #[arg(long, value_parser = parse_rect, value_name = "X1,Y1,X2,Y2")]
+    pub source_rect: [u32; 4],
+
+    /// source_rect が写った出力の矩形 x1,y1,x2,y2（出力画像の画素、両端を含む）。cutout の結果の outputs[].content_rect をそのまま渡す
+    #[arg(long, value_parser = parse_rect, value_name = "X1,Y1,X2,Y2")]
+    pub content_rect: [u32; 4],
+
+    /// 誤差の太さを測る範囲 x1,y1,x2,y2（出力画像の画素、両端を含む）。何度でも渡せ、結果の regions[] に同じ順で並ぶ
+    #[arg(long, value_parser = parse_rect, value_name = "X1,Y1,X2,Y2")]
+    pub region: Vec<[u32; 4]>,
+
+    /// 差分の合成画像（PNG）の書き出し先。市松模様の上に出力を薄く敷き、欠けを赤、漏れを青で重ねる。省けば測るだけ
+    #[arg(short, long, value_name = "PATH")]
+    pub output: Option<PathBuf>,
+
+    /// -o の書き出し先が既にあれば上書きする
+    #[arg(long)]
+    pub force: bool,
 }
 
 /// `--angle` の長いヘルプ。

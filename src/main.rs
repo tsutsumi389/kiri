@@ -18,10 +18,10 @@ use kiri::cutout::subject::TILT_SHAPE_MIN_FILL;
 use kiri::cutout::{Confidence, OptimizeFixed, bbox_argument};
 use kiri::error::{Error, ErrorCode, ErrorKind, Result};
 use kiri::report::{
-    BackgroundReport, BatchComposeReport, BatchReport, ComplianceReport, ComposeReport,
-    CutoutReport, ErrorReport, InfoReport, ItemCompose, LintBatchReport, LintReport, ModelReport,
-    OptimizeReport, ProcessReport, RotateReport, SchemaReport, SegmentReport, SettingsReport,
-    SubjectReport,
+    BackgroundReport, BatchComposeReport, BatchReport, CompareReport, ComplianceReport,
+    ComposeReport, CutoutReport, ErrorReport, InfoReport, ItemCompose, LintBatchReport, LintReport,
+    ModelReport, OptimizeReport, ProcessReport, RotateReport, SchemaReport, SegmentReport,
+    SettingsReport, SubjectReport,
 };
 use kiri::warning::Warning;
 
@@ -143,6 +143,8 @@ fn dispatch(cli: &Cli) -> Result<i32> {
         Command::Convert(args) => emit(cli.json, &commands::convert::run(args)?, print_process)?,
         Command::Resize(args) => emit(cli.json, &commands::resize::run(args)?, print_process)?,
         Command::Rotate(args) => emit(cli.json, &commands::rotate::run(args)?, print_process)?,
+        Command::Crop(args) => emit(cli.json, &commands::crop::run(args)?, print_process)?,
+        Command::Compare(args) => emit(cli.json, &commands::compare::run(args)?, print_compare)?,
         Command::Cutout(args) => {
             let report = commands::cutout::run(args)?;
             emit(cli.json, &report, print_cutout)?;
@@ -548,6 +550,30 @@ fn print_process(report: &ProcessReport) {
     }
     print_color(&report.color_space, report.color_converted);
     print_rotate(report.rotate.as_ref());
+    print_warnings(&report.warnings);
+}
+
+fn print_compare(report: &CompareReport) {
+    println!(
+        "欠け {:.2}%  漏れ {:.2}%  （正解の商品の面積に対する割合、{} ms）",
+        report.missing * 100.0,
+        report.leak * 100.0,
+        report.elapsed_ms
+    );
+    for (i, r) in report.regions.iter().enumerate() {
+        match r {
+            Some(r) => println!(
+                "  範囲 {}  欠け {}px  漏れ {}px",
+                i + 1,
+                r.missing_px,
+                r.leak_px
+            ),
+            None => println!("  範囲 {}  画像の外", i + 1),
+        }
+    }
+    if let Some(path) = &report.output {
+        println!("  差分 {path}");
+    }
     print_warnings(&report.warnings);
 }
 

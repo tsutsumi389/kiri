@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { TRUTH_JXA, diffLine, labelRecords, parseTruth, suggestVerdict, truthArgv, truthNote, truthPathFor } from '../hooks/register'
+import { diffLine, labelRecords, parseTruth, suggestVerdict, truthArgv, truthNote, truthPathFor } from '../hooks/register'
+import { fakeKiri } from './fixtures/run'
 import { CANVAS_REPORT } from './fixtures/kiri'
 
 const PANE = { component: 'Pane', requestId: 'kiri-review' } as const
@@ -16,18 +17,15 @@ describe('正解との差分', () => {
     expect(truthPathFor('/b/remote.alpha.png')).toBeUndefined()
     expect(truthPathFor('/b/noext')).toBeUndefined()
   })
-  test('差分のコマンドには、表示の寸法と source_rect / content_rect を渡す', async () => {
-    const argv = truthArgv({ width: 1000, height: 800 }, { source: [82, 2073, 4177, 3398], content: [75, 362, 924, 636] }, '/c/snap.png', '/b/in.alpha.png', '/c/out.png')
-    expect(argv.slice(0, 4)).toEqual(['osascript', '-l', 'JavaScript', '-e'])
-    expect(argv[4]).toBe(TRUTH_JXA)
-    expect(argv.slice(5)).toEqual(['/c/snap.png', '/b/in.alpha.png', '/c/out.png', '1000', '800', '82', '2073', '4177', '3398', '75', '362', '924', '636'])
-    // スクリプトの引数は 13 個
-    expect(argv.slice(5)).toHaveLength(13)
+  test('差分は kiri compare で、source_rect / content_rect をそのまま渡す', async () => {
+    const argv = truthArgv({ source: [82, 2073, 4177, 3398], content: [75, 362, 924, 636] }, '/c/snap.png', '/b/in.alpha.png', '/c/out.png')
+    expect(argv).toEqual(['kiri', 'compare', '/c/snap.png', '--truth', '/b/in.alpha.png',
+      '--source-rect', '82,2073,4177,3398', '--content-rect', '75,362,924,636', '-o', '/c/out.png', '--force', '--json'])
   })
-  test('範囲を渡すと、後ろに 4 つずつ足す。書き出し先が空なら測るだけ', async () => {
-    const argv = truthArgv({ width: 1000, height: 800 }, { source: [0, 0, 9, 9], content: [0, 0, 9, 9] }, '/c/snap.png', '/b/in.alpha.png', '', [{ x0: 1, y0: 2, x1: 3, y1: 4 }, { x0: 5, y0: 6, x1: 7, y1: 8 }])
-    expect(argv[7]).toBe('')
-    expect(argv.slice(18)).toEqual(['1', '2', '3', '4', '5', '6', '7', '8'])
+  test('範囲は右と下の端を含む形にして --region で渡す。書き出し先が空なら測るだけ', async () => {
+    const argv = truthArgv({ source: [0, 0, 9, 9], content: [0, 0, 9, 9] }, '/c/snap.png', '/b/in.alpha.png', '', [{ x0: 1, y0: 2, x1: 3, y1: 4 }, { x0: 5, y0: 6, x1: 5, y1: 8 }])
+    expect(argv.slice(9)).toEqual(['--region', '1,2,2,3', '--region', '5,6,5,7', '--json'])
+    expect(argv).not.toContain('-o')
   })
   test('測った結果は、渡した範囲と同じ順で指摘の鍵に結ぶ。測れなかった範囲は持たない', async () => {
     const rs = [
@@ -35,7 +33,7 @@ describe('正解との差分', () => {
       { code: 'CONTOUR_ROUGH', score: 1, x0: 20, y0: 0, x1: 30, y1: 10 },
       { code: 'CONTOUR_ROUGH', score: 1, x0: 40, y0: 0, x1: 50, y1: 10 },
     ]
-    expect(parseTruth('{"missing":0.1,"leak":0.2,"truth":0.3,"cell":32,"regions":[{"missing":1.5,"leak":32},null,{"missing":"x","leak":0}]}\n', rs))
+    expect(parseTruth('{"missing":0.1,"leak":0.2,"truth_area":0.3,"cell_px":32,"regions":[{"missing_px":1.5,"leak_px":32},null,{"missing_px":"x","leak_px":0}]}\n', rs))
       .toEqual({ missing: 0.1, leak: 0.2, regions: { 'HALO_REMAINS:0,0,10,10': { missing: 1.5, leak: 32 } } })
     // 範囲を返さない（前の）形でも、面積は読める
     expect(parseTruth('{"missing":0.1,"leak":0.2}', rs)).toEqual({ missing: 0.1, leak: 0.2, regions: {} })
@@ -84,12 +82,12 @@ test('正解アルファがあれば差分を重ねて出し、拡大は合成�
     ({ value: { kind: 'file', size: 1, mtimeMs: mtime, isLink: false, realPath: `/w/${(e as { path: string }).path.split('/').at(-1)}` } }) as never)
   on('fs.exists', (_$, e) => ({ value: hasTruth && e.path === '/w/in.alpha.png' }) as never)
   on('fs.read', (_$, e) => ({ value: { base64: e.path.endsWith('truth-diff.jpg') ? 'RElGRg==' : 'QUJD' } }) as never)
+  const kiri = fakeKiri(() => 'pixelWidth: 1000\n  pixelHeight: 1000\n  hasAlpha: yes')
   on('process.run', (_$, e) => {
     ran.push([...e.argv])
     // K1 は欠けが太い（当たり）、K2 はほぼ合っている（外れ）、K3 はどちらとも言えない
-    if (e.argv[4] === TRUTH_JXA) return ok('{"missing":0.00895,"leak":0.00415,"truth":0.20346,"cell":32,"regions":[{"missing":12.5,"leak":0},{"missing":0,"leak":0.4},{"missing":3,"leak":3}]}\n')
-    const p = e.argv.at(-1) ?? ''
-    return ok(p.startsWith('/w/') || p.includes('/versions/') ? 'pixelWidth: 1000\n  pixelHeight: 1000\n  hasAlpha: yes' : 'pixelWidth: 640\n  pixelHeight: 640')
+    if (e.argv[1] === 'compare') return ok('{"missing":0.00895,"leak":0.00415,"truth_area":0.20346,"cell_px":32,"regions":[{"missing_px":12.5,"leak_px":0},{"missing_px":0,"leak_px":0.4},{"missing_px":3,"leak_px":3}]}\n')
+    return kiri(e.argv)
   })
   on('ui.open', () => ({ value: { isPlaced: true } }) as never)
   on('ui.toast', () => ({ value: undefined }) as never)
@@ -105,7 +103,7 @@ test('正解アルファがあれば差分を重ねて出し、拡大は合成�
   out = JSON.stringify(CANVAS_REPORT, null, 2)
   await $.tool.call({ tool: 'Bash', command: CMD } as never)
   expect(await ui.find({ type: 'Button', key: 'truth' })).toBeUndefined()
-  expect(ran.some(a => a[4] === TRUTH_JXA)).toBe(false)
+  expect(ran.some(a => a[1] === 'compare')).toBe(false)
 
   // 入力画像の隣に in.alpha.png があれば比べられる
   hasTruth = true
@@ -113,10 +111,10 @@ test('正解アルファがあれば差分を重ねて出し、拡大は合成�
   await $.tool.call({ tool: 'Bash', command: CMD } as never)
   expect(await label('truth')).toBe('正解と比べる')
   // 読んだときに、指摘の範囲ごとの誤差を測っておく（合成画像は書かない）
-  const probe = ran.find(a => a[4] === TRUTH_JXA)
-  expect(probe?.[7]).toBe('')
-  expect(probe?.slice(18, 26)).toEqual(['206', '363', '442', '378', '434', '367', '518', '379'])
-  expect(probe).toHaveLength(18 + 4 * 9)
+  const probe = ran.find(a => a[1] === 'compare')
+  expect(probe).not.toContain('-o')
+  expect(probe?.slice(9, 13)).toEqual(['--region', '206,363,441,377', '--region', '434,367,517,378'])
+  expect(probe).toHaveLength(9 + 2 * 9 + 1)
   // 指摘の行に測った太さと見立てが出て、人が判定しなくても書き出しと較正に入る
   expect(await ui.find({ type: 'Text', text: /正解では 欠け 12\.5px・漏れ 0px → 当たりの見立て/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /正解では 欠け 0px・漏れ 0\.4px → 外れの見立て/ })).toBeDefined()
@@ -130,11 +128,10 @@ test('正解アルファがあれば差分を重ねて出し、拡大は合成�
     .toContain('| CONTOUR_ROUGH | 4 | 0 | 2（うち正解から 1） | 2 | 0%（0/2） |')
   await ui.press({ key: 'kmiss0' })
   await ui.press({ key: 'truth' })
-  const call = ran.find(a => a[4] === TRUTH_JXA && a[7] !== '')
-  // 読んだときの写しと正解を、表示の寸法と対応つきで渡す
-  expect(call?.[5]).toMatch(/\/versions\/[0-9a-f]{8}-3\.png$/)
-  expect(call?.slice(6, 7)).toEqual(['/w/in.alpha.png'])
-  expect(call?.slice(8, 18)).toEqual(['1000', '1000', '82', '2073', '4177', '3398', '75', '362', '924', '636'])
+  const call = ran.find(a => a[1] === 'compare' && a.includes('-o'))
+  // 読んだときの写しと正解を、kiri の結果の対応つきで渡す
+  expect(call?.[2]).toMatch(/\/versions\/[0-9a-f]{8}-3\.png$/)
+  expect(call?.slice(3, 9)).toEqual(['--truth', '/w/in.alpha.png', '--source-rect', '82,2073,4177,3398', '--content-rect', '75,362,924,636'])
   expect(await label('truth')).toBe('差分を消す')
   expect(await ui.find({ type: 'Text', text: /^正解との差分: 欠け 0\.90%（赤）· 漏れ 0\.41%（青）/ })).toBeDefined()
   // ペインの画像は合成画像の縮小に替わり、kiri の指摘はその上に重なったまま
@@ -144,8 +141,7 @@ test('正解アルファがあれば差分を重ねて出し、拡大は合成�
   // 差分を出している間の拡大は、合成画像から切り出す
   await ui.press({ key: 'kzoom0' })
   expect(await ui.find({ type: 'Button', key: 'unzoom' })).toBeDefined()
-  expect(ran.some(a => a[0] === 'osascript' && a[4] !== TRUTH_JXA && a.some(x => x.endsWith('/.cache/truth-diff.png')))
-    || ran.some(a => a[0] === 'sips' && a[1] === '-c' && a.some(x => x.endsWith('/.cache/truth-diff.png')))).toBe(true)
+  expect(ran.some(a => a[1] === 'crop' && a[2]?.endsWith('/.cache/truth-diff.png') === true && a.includes('--rect'))).toBe(true)
 
   // 消すと元の画像と全体表示へ戻る
   await ui.press({ key: 'truth' })

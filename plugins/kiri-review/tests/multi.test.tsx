@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import { MAX_IMAGES, MAX_STRIP_B64, STRIP_SLOTS, clampOffset, mergeImages, outputPaths, promptFor, reportPaths, splitArgs, stripFor } from '../hooks/register'
+import { fakeKiri } from './fixtures/run'
 
 const PANE = { component: 'Pane', requestId: 'kiri-review' } as const
 const PROPS = { title: 'kiri review', isFocused: false, bodyColumns: 80 }
@@ -104,8 +105,9 @@ test('複数の画像を開き、切り替えて画像ごとにコメントし�
     { name: 'note.json', kind: 'file', size: 1, mtimeMs: 1, isLink: false },
   ] }) as never)
   on('fs.read', () => ({ value: { base64: 'QUJD' } }) as never)
+  const kiri = fakeKiri(() => 'pixelWidth: 800\n  pixelHeight: 600')
   on('process.run', (_$, e) =>
-    ok(e.argv.at(-1)?.startsWith('/w/') === true ? 'pixelWidth: 800\n  pixelHeight: 600' : 'pixelWidth: 640\n  pixelHeight: 480'))
+    kiri(e.argv))
   on('ui.open', () => ({ value: { isPlaced: true } }) as never)
   on('ui.toast', () => ({ value: undefined }) as never)
   const sent: string[] = []
@@ -161,8 +163,9 @@ test('開いたあと kiri が何枚も書いたら、一覧に足す', async ($
     return { value: { kind: 'file', size: 1, mtimeMs: 1, isLink: false, realPath: p.startsWith('/w/') ? p : `/w/${p.split('/').at(-1)}` } } as never
   })
   on('fs.read', () => ({ value: { base64: 'QUJD' } }) as never)
+  const kiri = fakeKiri(() => 'pixelWidth: 800\n  pixelHeight: 600')
   on('process.run', (_$, e) =>
-    ok(e.argv.at(-1)?.startsWith('/w/') === true ? 'pixelWidth: 800\n  pixelHeight: 600' : 'pixelWidth: 640\n  pixelHeight: 480'))
+    kiri(e.argv))
   on('ui.open', () => ({ value: { isPlaced: true } }) as never)
   on('ui.toast', () => ({ value: undefined }) as never)
   on('tool.call', { tool: 'Bash' }, () =>
@@ -180,8 +183,9 @@ test('開いたあと kiri が何枚も書いたら、一覧に足す', async ($
 test('送っている間に消して足したコメントは、番号が同じでも消さない', async ($, on) => {
   on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs: 1, isLink: false, realPath: '/w/a.png' } }) as never)
   on('fs.read', () => ({ value: { base64: 'QUJD' } }) as never)
+  const kiri = fakeKiri(() => 'pixelWidth: 800\n  pixelHeight: 600')
   on('process.run', (_$, e) =>
-    ok(e.argv.at(-1) === '/w/a.png' ? 'pixelWidth: 800\n  pixelHeight: 600' : 'pixelWidth: 640\n  pixelHeight: 480'))
+    kiri(e.argv))
   on('ui.open', () => ({ value: { isPlaced: true } }) as never)
   on('ui.toast', () => ({ value: undefined }) as never)
   // 送っている最中に人がすること
@@ -207,7 +211,8 @@ test('送っている間に消して足したコメントは、番号が同じ�
 test('一覧は端の ‹ › や横のドラッグで流れ、出している画像を選び直すと見える位置へ動く', async ($, on) => {
   on('fs.stat', (_$, e) => ({ value: { kind: 'file', size: 1, mtimeMs: 1, isLink: false, realPath: `/w/${(e as { path: string }).path.split('/').at(-1)}` } }) as never)
   on('fs.read', () => ({ value: { base64: 'QUJD' } }) as never)
-  on('process.run', () => ok('pixelWidth: 640\n  pixelHeight: 480'))
+  const kiri = fakeKiri(() => 'pixelWidth: 640\n  pixelHeight: 480')
+  on('process.run', (_$, e) => kiri(e.argv))
   on('ui.open', () => ({ value: { isPlaced: true } }) as never)
   const names = Array.from({ length: 9 }, (_, i) => `${i + 1}.png`)
   await $.command.run({ command: 'kiri-review', args: names.join(' ') } as never)
@@ -242,7 +247,8 @@ test('一覧は端の ‹ › や横のドラッグで流れ、出している�
 test('コメントのある画像を一覧から外すときは、もう一度押して確かめる', async ($, on) => {
   on('fs.stat', (_$, e) => ({ value: { kind: 'file', size: 1, mtimeMs: 1, isLink: false, realPath: `/w/${(e as { path: string }).path.split('/').at(-1)}` } }) as never)
   on('fs.read', () => ({ value: { base64: 'QUJD' } }) as never)
-  on('process.run', () => ok('pixelWidth: 640\n  pixelHeight: 480'))
+  const kiri = fakeKiri(() => 'pixelWidth: 640\n  pixelHeight: 480')
+  on('process.run', (_$, e) => kiri(e.argv))
   on('ui.open', () => ({ value: { isPlaced: true } }) as never)
   await $.command.run({ command: 'kiri-review', args: 'a.png b.png' } as never)
   const ui = await $.ui.mount({ plugin: 'kiri-review', surface: 'desktop', ...PANE, props: PROPS as never })
@@ -258,7 +264,8 @@ test('コメントのある画像を一覧から外すときは、もう一度�
 test('別の画像を開いて戻ったら、外すときにまた確かめる', async ($, on) => {
   on('fs.stat', (_$, e) => ({ value: { kind: 'file', size: 1, mtimeMs: 1, isLink: false, realPath: `/w/${(e as { path: string }).path.split('/').at(-1)}` } }) as never)
   on('fs.read', () => ({ value: { base64: 'QUJD' } }) as never)
-  on('process.run', () => ok('pixelWidth: 640\n  pixelHeight: 480'))
+  const kiri = fakeKiri(() => 'pixelWidth: 640\n  pixelHeight: 480')
+  on('process.run', (_$, e) => kiri(e.argv))
   on('ui.open', () => ({ value: { isPlaced: true } }) as never)
   await $.command.run({ command: 'kiri-review', args: 'a.png b.png' } as never)
   const ui = await $.ui.mount({ plugin: 'kiri-review', surface: 'desktop', ...PANE, props: PROPS as never })
@@ -276,7 +283,8 @@ test('別の画像を開いて戻ったら、外すときにまた確かめる',
 test('一覧を押せない面（Client が無い）では、「画像」の選択で切り替える', async ($, on) => {
   on('fs.stat', (_$, e) => ({ value: { kind: 'file', size: 1, mtimeMs: 1, isLink: false, realPath: `/w/${(e as { path: string }).path.split('/').at(-1)}` } }) as never)
   on('fs.read', () => ({ value: { base64: 'QUJD' } }) as never)
-  on('process.run', () => ok('pixelWidth: 640\n  pixelHeight: 480'))
+  const kiri = fakeKiri(() => 'pixelWidth: 640\n  pixelHeight: 480')
+  on('process.run', (_$, e) => kiri(e.argv))
   on('ui.open', () => ({ value: { isPlaced: true } }) as never)
   await $.command.run({ command: 'kiri-review', args: 'a.png b.png' } as never)
   const ui = await $.ui.mount({ plugin: 'kiri-review', surface: 'vscode', ...PANE, props: PROPS as never })

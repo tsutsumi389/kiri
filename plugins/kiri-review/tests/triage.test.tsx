@@ -3,6 +3,7 @@ import { describe, expect, test } from 'claude-code/testing'
 import {
   KIRI_COLOR, KIRI_MISS_COLOR, kiriInfos, labelRecords, pendingRegions, regionKey, setVerdict, svgFor, verdictTally, verdictsOf,
 } from '../hooks/register'
+import { fakeKiri } from './fixtures/run'
 import { CANVAS_REPORT } from './fixtures/kiri'
 
 const PANE = { component: 'Pane', requestId: 'kiri-review' } as const
@@ -83,9 +84,9 @@ test('指摘を順に拡大して当たり・外れを付け、画像をまた�
     files.set(e.path, e.text)
     return { value: undefined } as never
   })
+  const kiri = fakeKiri(() => 'pixelWidth: 1000\n  pixelHeight: 1000')
   on('process.run', (_$, e) => {
-    const p = e.argv.at(-1) ?? ''
-    return ok(p.startsWith('/w/') || p.includes('/versions/') ? 'pixelWidth: 1000\n  pixelHeight: 1000' : 'pixelWidth: 640\n  pixelHeight: 640')
+    return kiri(e.argv)
   })
   on('ui.open', () => ({ value: { isPlaced: true } }) as never)
   on('ui.toast', (_$, e) => {
@@ -183,9 +184,9 @@ test('書き出していない判定のある画像は、開き直しても残�
     files.set(e.path, e.text)
     return { value: undefined } as never
   })
+  const kiri = fakeKiri(() => 'pixelWidth: 1000\n  pixelHeight: 1000')
   on('process.run', (_$, e) => {
-    const p = e.argv.at(-1) ?? ''
-    return ok(p.startsWith('/w/') || p.includes('/versions/') ? 'pixelWidth: 1000\n  pixelHeight: 1000' : 'pixelWidth: 640\n  pixelHeight: 640')
+    return kiri(e.argv)
   })
   on('ui.open', () => ({ value: { isPlaced: true } }) as never)
   on('ui.toast', () => ({ value: undefined }) as never)

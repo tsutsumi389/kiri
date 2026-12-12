@@ -23,7 +23,7 @@ pub(super) fn entries() -> Vec<FieldEntry> {
         },
         FieldEntry {
             path: "outputs[].path",
-            appears_in: vec!["convert", "resize", "rotate", "cutout"],
+            appears_in: vec!["convert", "resize", "rotate", "crop", "cutout"],
             unit: "path",
             nullable: false,
             null_means: None,
@@ -52,7 +52,7 @@ pub(super) fn entries() -> Vec<FieldEntry> {
         },
         FieldEntry {
             path: "outputs[].role",
-            appears_in: vec!["convert", "resize", "rotate", "cutout"],
+            appears_in: vec!["convert", "resize", "rotate", "crop", "cutout"],
             unit: "enum",
             nullable: true,
             null_means: Some("この派生に --derive の role を書かなかった（役目を付けていない）"),
@@ -70,7 +70,7 @@ pub(super) fn entries() -> Vec<FieldEntry> {
         },
         FieldEntry {
             path: "outputs[].icc",
-            appears_in: vec!["convert", "resize", "rotate", "cutout"],
+            appears_in: vec!["convert", "resize", "rotate", "crop", "cutout"],
             unit: "enum",
             nullable: false,
             null_means: None,
@@ -90,7 +90,7 @@ pub(super) fn entries() -> Vec<FieldEntry> {
         },
         FieldEntry {
             path: "outputs[].quality_used",
-            appears_in: vec!["convert", "resize", "rotate", "cutout"],
+            appears_in: vec!["convert", "resize", "rotate", "crop", "cutout"],
             // 0-100 の品質は既存のどの綴りでもない。`ratio` と名乗ると 0.0-1.0 に
             // 読めてしまうので、`delta_e` / `px_at_1000` と同じく専用の綴りを置く
             unit: "quality",
@@ -119,7 +119,7 @@ pub(super) fn entries() -> Vec<FieldEntry> {
         },
         FieldEntry {
             path: "outputs[].attempts",
-            appears_in: vec!["convert", "resize", "rotate", "cutout"],
+            appears_in: vec!["convert", "resize", "rotate", "crop", "cutout"],
             unit: "count",
             nullable: false,
             null_means: None,

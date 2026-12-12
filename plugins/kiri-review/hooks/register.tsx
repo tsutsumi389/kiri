@@ -996,99 +996,116 @@ export function cropSize(w: number, h: number): { w: number; h: number } {
   return { w: Math.max(1, Math.round(w * k)), h: Math.max(1, Math.round(h * k)) }
 }
 
-/**
- * 切り抜いて背景に重ね、PNG に書く JXA（osascript -l JavaScript -e で渡す）。
- * NSImage は表示の向きで読む（HEIC の回転も反映済み）ので、表示の向きの座標のまま切り抜ける。
- * 引数: 元画像 書き出し先 表示の幅 高さ 切り抜く x y w h 書き出す幅 高さ 背景色（16 進か CHECKER、空なら塗らない）
- */
-export const CROP_JXA = `function run(argv) {
-  ObjC.import('AppKit')
-  const [src, out, W, H, x, y, w, h, outW, outH, bg] = argv
-  const n = Number
-  const im = $.NSImage.alloc.initWithContentsOfFile(src)
-  if (im.isNil()) throw new Error('読めません: ' + src)
-  // NSImage の座標は点で、左下が原点
-  const sx = im.size.width / n(W)
-  const sy = im.size.height / n(H)
-  // 市松模様は、ビットマップの文脈を立てる前に模様の画像を作っておく
-  let fill = null
-  if (bg === 'checker') {
-    const t = 8
-    const pat = $.NSImage.alloc.initWithSize($.NSMakeSize(2 * t, 2 * t))
-    pat.lockFocus
-    $.NSColor.colorWithSRGBRedGreenBlueAlpha(1, 1, 1, 1).setFill
-    $.NSRectFill($.NSMakeRect(0, 0, 2 * t, 2 * t))
-    $.NSColor.colorWithSRGBRedGreenBlueAlpha(0.78, 0.78, 0.78, 1).setFill
-    $.NSRectFill($.NSMakeRect(0, 0, t, t))
-    $.NSRectFill($.NSMakeRect(t, t, t, t))
-    pat.unlockFocus
-    fill = $.NSColor.colorWithPatternImage(pat)
-  } else if (bg) {
-    const c = parseInt(bg, 16)
-    fill = $.NSColor.colorWithSRGBRedGreenBlueAlpha(((c >> 16) & 255) / 255, ((c >> 8) & 255) / 255, (c & 255) / 255, 1)
-  }
-  const rep = $.NSBitmapImageRep.alloc.initWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(null, n(outW), n(outH), 8, 4, true, false, $.NSDeviceRGBColorSpace, 0, 0)
-  const ctx = $.NSGraphicsContext.graphicsContextWithBitmapImageRep(rep)
-  $.NSGraphicsContext.saveGraphicsState
-  $.NSGraphicsContext.setCurrentContext(ctx)
-  ctx.setImageInterpolation($.NSImageInterpolationHigh)
-  const dst = $.NSMakeRect(0, 0, n(outW), n(outH))
-  if (fill !== null) {
-    fill.setFill
-    $.NSRectFill(dst)
-  }
-  im.drawInRectFromRectOperationFraction(dst, $.NSMakeRect(n(x) * sx, (n(H) - n(y) - n(h)) * sy, n(w) * sx, n(h) * sy), $.NSCompositingOperationSourceOver, 1)
-  ctx.flushGraphics
-  $.NSGraphicsContext.restoreGraphicsState
-  const png = rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $())
-  if (!png.writeToFileAtomically(out, true)) throw new Error('書けません: ' + out)
-  return out
-}`
-
-/** 透過部分に敷く市松模様（拡大とペインの縮小用）。CROP_JXA の背景色の代わりに渡す */
+/** 透過部分に敷く市松模様（拡大とペインの縮小用）。背景色の代わりに渡す */
 export const CHECKER = 'checker'
 
-/**
- * 切り抜きを書く手順（コマンドの列）。info は元画像の `sips -g pixelWidth -g pixelHeight -g hasAlpha -g orientation`。
- * sips の切り抜きは回転前の画素に効くので、そのまま使えるのは透過も回転指定も無い画像だけ。
- * ほかは（背景に重ねる処理も含めて）JXA で切り抜く
- */
-export function cropCommands(
-  img: Pick<ReviewImage, 'path' | 'width' | 'height'>,
-  c: { x0: number; y0: number; x1: number; y1: number },
-  info: string,
-  out: string,
-): string[][] {
-  const r = cropRect(c, img)
-  return cropCommandsFor(img, r, cropSize(r.w, r.h), info, out, CROP_BG)
+/** 呼ぶ kiri。PATH の上のものを使う */
+export const KIRI = 'kiri'
+
+/** kiri がそのまま読める形式。ほかの形式は、読む前に読める写しを作る（`readable`） */
+const KIRI_READS = /\.(png|jpe?g|webp)$/i
+
+type PxBox = { x: number; y: number; w: number; h: number }
+
+/** 左上と幅・高さの矩形を、kiri の --rect の綴り（画素、両端を含む x1,y1,x2,y2）へ */
+export function rectArg(r: PxBox): string {
+  return `${r.x},${r.y},${r.x + r.w - 1},${r.y + r.h - 1}`
 }
 
-/** r（表示の向きの画素）を切り抜き、size の PNG にして out へ書く手順。透過は bg の上に重ねる */
-export function cropCommandsFor(
-  img: Pick<ReviewImage, 'path' | 'width' | 'height'>,
-  r: { x: number; y: number; w: number; h: number },
+/**
+ * `kiri crop` の引数。src の r（表示の向きの画素。undefined なら全体）を切り出し、size の枠に合わせて out へ書く。
+ * exact なら枠ちょうど、そうでなければ縦横比を保って枠に収める（小さければ引き伸ばす）。
+ * 透過は bg（16 進の色か CHECKER）の上に重ねて不透明にする
+ */
+export function cropArgv(
+  src: string,
+  r: PxBox | undefined,
   size: { w: number; h: number },
-  info: string,
   out: string,
   bg: string,
-): string[][] {
-  const rawW = Number(info.match(/pixelWidth:\s*(\d+)/)?.[1])
-  const rawH = Number(info.match(/pixelHeight:\s*(\d+)/)?.[1])
-  const orientation = info.match(/orientation:\s*(\d+)/)?.[1]
-  const isPlain =
-    rawW === img.width && rawH === img.height &&
-    !/hasAlpha:\s*yes/.test(info) &&
-    (orientation === undefined || orientation === '1') &&
-    // HEIC の回転は sips の orientation に出ず、180 度は寸法でも分からない
-    !/\.(heic|heif|avif)$/i.test(img.path)
-  if (!isPlain) {
-    return [['osascript', '-l', 'JavaScript', '-e', CROP_JXA, img.path, out,
-      ...[img.width, img.height, r.x, r.y, r.w, r.h, size.w, size.h].map(String), bg]]
-  }
+  opts: { exact?: boolean; quality?: number } = {},
+): string[] {
   return [
-    ['sips', '-c', String(r.h), String(r.w), '--cropOffset', String(r.y), String(r.x), '-s', 'format', 'png', img.path, '--out', out],
-    ...(size.w === r.w && size.h === r.h ? [] : [['sips', '-Z', String(Math.max(size.w, size.h)), out]]),
+    KIRI, 'crop', src,
+    ...(r === undefined ? [] : ['--rect', rectArg(r)]),
+    '--width', String(size.w), '--height', String(size.h),
+    ...(opts.exact === true ? ['--fit', 'exact'] : []),
+    '--allow-upscale',
+    ...(bg === CHECKER ? ['--checker'] : ['--background', `#${bg}`, '--flatten']),
+    ...(opts.quality === undefined ? [] : ['--quality', String(opts.quality)]),
+    '-o', out, '--force', '--json',
   ]
+}
+
+/** コメントの切り抜き（余白を付けた範囲を、長辺をそろえてマゼンタの上に重ねた PNG）を書く kiri の引数 */
+export function cropCommand(
+  img: Pick<ReviewImage, 'width' | 'height'>,
+  src: string,
+  c: { x0: number; y0: number; x1: number; y1: number },
+  out: string,
+): string[] {
+  const r = cropRect(c, img)
+  return cropArgv(src, r, cropSize(r.w, r.h), out, CROP_BG, { exact: true })
+}
+
+/**
+ * kiri を走らせ、標準出力（--json の結果）を返す。失敗は kiri の error.message で投げる。
+ * kiri が見つからなければ、入れ方を添えて投げる
+ */
+async function kiriRun($: EngineInterface, argv: string[]): Promise<string> {
+  let r: Awaited<ReturnType<EngineInterface['process']['run']>>
+  try {
+    r = await $.process.run(argv, { timeoutMs: 60_000 })
+  } catch (err) {
+    throw new Error(`kiri を実行できません（PATH に kiri を入れてください。リポジトリで cargo install --path .）: ${err instanceof Error ? err.message : String(err)}`)
+  }
+  if (r.exitCode !== 0) {
+    const v = parseJson(r.stdout.trim()) as { error?: { message?: unknown } } | undefined
+    const msg = typeof v?.error?.message === 'string' ? v.error.message : r.stderr.trim() || `終了コード ${r.exitCode}`
+    throw new Error(`kiri ${argv[1]}: ${msg}`)
+  }
+  return r.stdout
+}
+
+type KiriShotResult = {
+  source?: { width?: unknown; height?: unknown }
+  outputs?: { width?: unknown; height?: unknown }[]
+  crop?: { source_has_alpha?: unknown }
+}
+
+/** kiri crop の結果。入力（表示の向き）と書いた画像の寸法、入力に透過があったか */
+export function parseShot(stdout: string): { source: { w: number; h: number }; out: { w: number; h: number }; hasAlpha: boolean } {
+  const v = parseJson(stdout.trim()) as KiriShotResult | undefined
+  const size = (x: { width?: unknown; height?: unknown } | undefined) => {
+    const w = Number(x?.width)
+    const h = Number(x?.height)
+    if (!(w > 0 && h > 0)) throw new Error('kiri crop の結果から画像の寸法が読めません')
+    return { w, h }
+  }
+  return { source: size(v?.source), out: size(v?.outputs?.[0]), hasAlpha: v?.crop?.source_has_alpha === true }
+}
+
+/**
+ * kiri が読めない形式（HEIC / HEIF / AVIF / TIFF / GIF / BMP）は、macOS の sips で読める写しを作ってそのパスを返す。
+ * HEIC / HEIF は回転の指定を残すため JPEG に、ほかは透過を残すため PNG にする。写しは元のパスと mtime で名付け、
+ * 同じ版なら作り直さない。sips の無い所では、変えてから開くよう言って投げる
+ */
+async function readable($: EngineInterface, path: string): Promise<string> {
+  if (KIRI_READS.test(path)) return path
+  const st = await $.fs.stat(path, { resolve: true }).catch(() => undefined)
+  const heic = /\.(heic|heif)$/i.test(path)
+  const dir = `${$.plugin.root}/.cache/converted`
+  const out = `${dir}/${pathKey(path)}-${Math.round(st?.mtimeMs ?? 0)}.${heic ? 'jpg' : 'png'}`
+  if (await $.fs.exists(out).catch(() => false)) return out
+  try {
+    await run($, ['mkdir', '-p', dir])
+    // 1 週間使わなかった写しは片付ける
+    await run($, ['find', dir, '-type', 'f', '-mmin', '+10080', '-delete']).catch(() => undefined)
+    await run($, ['sips', '-s', 'format', heic ? 'jpeg' : 'png', ...(heic ? ['-s', 'formatOptions', '95'] : []), path, '--out', out])
+  } catch {
+    throw new Error(`kiri は ${baseName(path)} の形式を読めません。JPEG / PNG / WebP に変えてから開いてください（macOS なら sips で自動で変えます）`)
+  }
+  return out
 }
 
 /**
@@ -1111,16 +1128,16 @@ async function writeCrops($: EngineInterface, list: readonly ReviewImage[], all:
     return crops
   }
   const stamp = Date.now()
-  const infos = new Map<string, Promise<string>>()
+  const sources = new Map<string, Promise<string>>()
   for (const { c, img } of targets) {
     try {
-      let info = infos.get(img.path)
-      if (info === undefined) {
-        info = run($, ['sips', '-g', 'pixelWidth', '-g', 'pixelHeight', '-g', 'hasAlpha', '-g', 'orientation', img.path])
-        infos.set(img.path, info)
+      let src = sources.get(img.path)
+      if (src === undefined) {
+        src = readable($, img.path)
+        sources.set(img.path, src)
       }
       const out = `${dir}/${stamp}-${c.id}-${baseName(img.path).replace(/\.[^.]+$/, '')}.png`
-      for (const argv of cropCommands(img, c, await info, out)) await run($, argv)
+      await kiriRun($, cropCommand(img, await src, c, out))
       crops.set(c.id, out)
     } catch {
       // この行は座標だけで送る
@@ -1191,17 +1208,27 @@ export function viewKey(z: ReviewZoom | null): string {
 async function writeZoomShot($: EngineInterface, src: Pick<ReviewImage, 'path' | 'width' | 'height'>, r: PxRect, tag: string): Promise<ReviewShot> {
   const dir = `${$.plugin.root}/.cache`
   await run($, ['mkdir', '-p', dir])
-  const info = await run($, ['sips', '-g', 'pixelWidth', '-g', 'pixelHeight', '-g', 'hasAlpha', '-g', 'orientation', src.path])
-  const png = `${dir}/zoom-${tag}.png`
+  const file = await readable($, src.path)
   const jpg = `${dir}/zoom-${tag}.jpg`
-  for (const argv of cropCommandsFor(src, r, zoomSize(r.w, r.h), info, png, CHECKER)) await run($, argv)
+  return fitShot($, side => {
+    const z = zoomSize(r.w, r.h)
+    const k = side / Math.max(z.w, z.h)
+    return cropArgv(file, r, { w: Math.max(1, Math.round(z.w * k)), h: Math.max(1, Math.round(z.h * k)) }, jpg, CHECKER, { exact: true })
+  }, jpg)
+}
+
+/**
+ * 長辺と品質を ZOOM_STEPS の順に下げながら kiri crop を走らせ、Svg の上限に収まった JPEG を返す。
+ * argv は長辺を受けて品質の無い引数を返す
+ */
+async function fitShot($: EngineInterface, argv: (side: number) => string[], jpg: string): Promise<ReviewShot> {
   let preview = ''
+  let d = { w: 1, h: 1 }
   for (const [side, q] of ZOOM_STEPS) {
-    await run($, ['sips', '-s', 'format', 'jpeg', '-s', 'formatOptions', String(q), '-Z', String(side), png, '--out', jpg])
+    d = parseShot(await kiriRun($, [...argv(side), '--quality', String(q)])).out
     preview = (await $.fs.read(jpg, { as: 'bytes' })).base64
     if (preview.length <= MAX_B64) break
   }
-  const d = dims(await run($, ['sips', '-g', 'pixelWidth', '-g', 'pixelHeight', jpg]))
   return { preview, previewWidth: d.w, previewHeight: d.h }
 }
 
@@ -1225,179 +1252,32 @@ async function buildZoom($: EngineInterface, img: ReviewImage, r: PxRect): Promi
 }
 
 /**
- * 切り抜きの結果と正解アルファの差分を色分けして PNG に書く JXA（CoreImage。画素ごとのループは無い）。
- * 市松模様の上に出力画像を薄く敷き、欠け（正解では商品なのに出力に無い）を赤、漏れ（正解では背景なのに
- * 出力にある）を青で重ねる。正解は source_rect の範囲を content_rect へ拡縮して置き、その外は背景とみなす。
- * 標準出力は {"missing", "leak", "truth"}（欠け・漏れは正解の商品の面積に対する割合、アルファを重みに全画素を数える）。
- * 続けて範囲（出力画像の画素、右と下の端を含まない）を 4 つずつ渡すと、範囲ごとの誤差の太さを "regions" に、
- * 測った升の一辺を "cell" に返す（どちらも入力画像の px）。太さは、誤差の画像を升（入力画像でおよそ
- * TRUTH_CELL px 角）ごとに平均し、範囲に掛かる升のうち最大の 平均 × 升の一辺。輪郭がまっすぐ升を横切って
- * いれば、ずれの幅になる。面積の割合と違い、範囲の広さで薄まらない。書き出し先が空なら合成画像は書かない
+ * 正解アルファとの差分は `kiri compare` が測る。欠け（正解では商品なのに出力に無い）と漏れ（正解では背景なのに
+ * 出力にある）を、正解の商品の面積に対する割合で返し（アルファを重みに全画素を数える）、範囲ごとの誤差の太さ
+ * （入力画像でおよそ 32 px 角の升ごとに平均した最大 × 升の一辺、入力画像の px）を regions[] に返す。
+ * -o を渡すと、市松模様の上に出力を薄く敷き、欠けを赤、漏れを青で重ねた PNG を書く
  */
-/** 誤差の太さを測る升の一辺（入力画像の px のめやす。出力画像の画素で 2 の冪に丸める） */
-export const TRUTH_CELL = 32
-
-export const TRUTH_JXA = `function run(argv) {
-  ObjC.import('AppKit')
-  ObjC.import('CoreImage')
-  // 引数: 出力画像 正解アルファ 書き出し先 表示の幅 高さ source_rect(x0 y0 x1 y1) content_rect(x0 y0 x1 y1) [範囲(x0 y0 x1 y1) …]
-  // 矩形は左上原点・画素・両端を含む。CoreImage は左下原点・画素（dpi に依らない）
-  const [outPath, truthPath, dest, W, H, sx0, sy0, sx1, sy1, cx0, cy0, cx1, cy1] = argv
-  if (argv.length < 13 || (argv.length - 13) % 4 !== 0) throw new Error('引数は 13 個と、範囲ごとに 4 個: 出力 正解 書き出し先 幅 高さ source_rect×4 content_rect×4 [範囲×4 …]（' + argv.length + ' 個でした）')
-  const n = Number
-  argv.slice(3).forEach(function (v) { if (v === '' || !isFinite(Number(v))) throw new Error('数ではありません: ' + v) })
-  const load = function (p) {
-    const im = $.CIImage.imageWithContentsOfURL($.NSURL.fileURLWithPath(p))
-    if (im.isNil()) throw new Error('読めません: ' + p)
-    return im
-  }
-  const vec = function (a, b, c, d) { return $.CIVector.vectorWithXYZW(a, b, c, d) }
-  const matrix = function (im, r, g, b, a, bias) {
-    return im.imageByApplyingFilterWithInputParameters('CIColorMatrix', $({
-      inputRVector: vec.apply(null, r), inputGVector: vec.apply(null, g),
-      inputBVector: vec.apply(null, b), inputAVector: vec.apply(null, a), inputBiasVector: vec.apply(null, bias),
-    }))
-  }
-  const comp = function (name, top, bottom) {
-    return top.imageByApplyingFilterWithInputParameters(name, $({ inputBackgroundImage: bottom }))
-  }
-  const solid = function (r, g, b, a, rect) {
-    return $.CIImage.imageWithColor($.CIColor.colorWithRedGreenBlueAlpha(r, g, b, a)).imageByCroppingToRect(rect)
-  }
-  const Z = [0, 0, 0, 0]
-
-  const out = load(outPath)
-  const truth = load(truthPath)
-  const oe = out.extent
-  const ow = oe.size.width
-  const oh = oe.size.height
-  const full = $.CGRectMake(0, 0, ow, oh)
-  // 表示の寸法と画素の寸法の比（ふつうは 1）
-  const kx = ow / n(W)
-  const ky = oh / n(H)
-  const th = truth.extent.size.height
-
-  // 正解: source_rect を content_rect へ拡縮して置く。外は背景（黒）
-  const srcR = $.CGRectMake(n(sx0), th - n(sy1) - 1, n(sx1) - n(sx0) + 1, n(sy1) - n(sy0) + 1)
-  const dstR = $.CGRectMake(n(cx0) * kx, oh - (n(cy1) + 1) * ky, (n(cx1) - n(cx0) + 1) * kx, (n(cy1) - n(cy0) + 1) * ky)
-  const t0 = truth.imageByCroppingToRect(srcR).imageByClampingToExtent
-  const a = dstR.size.width / srcR.size.width
-  const d = dstR.size.height / srcR.size.height
-  const xf = $.NSAffineTransform.transform
-  xf.translateXByYBy(dstR.origin.x, dstR.origin.y)
-  xf.scaleXByYBy(a, d)
-  xf.translateXByYBy(-srcR.origin.x, -srcR.origin.y)
-  // imageByApplyingTransform は JXA から構造体を渡せないので、フィルタで NSAffineTransform を渡す
-  const af = $.CIFilter.filterWithName('CIAffineTransform')
-  af.setValueForKey(t0, 'inputImage')
-  af.setValueForKey(xf, 'inputTransform')
-  const placed = af.outputImage.imageByCroppingToRect(dstR)
-  // T: 輝度を RGB に、アルファは 1
-  const T = comp('CISourceOverCompositing', matrix(placed, [1, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0], Z, [0, 0, 0, 1]), solid(0, 0, 0, 1, full))
-  // A: 出力のアルファを RGB に
-  const A = matrix(out, [0, 0, 0, 1], [0, 0, 0, 1], [0, 0, 0, 1], Z, [0, 0, 0, 1]).imageByCroppingToRect(full)
-  const inv = function (im) { return matrix(im, [-1, 0, 0, 0], [0, -1, 0, 0], [0, 0, -1, 0], Z, [1, 1, 1, 1]) }
-  const missing = comp('CIMultiplyCompositing', T, inv(A))
-  const leak = comp('CIMultiplyCompositing', inv(T), A)
-
-  // 色の管理を切る（0–1 の重みをそのまま積分する）
-  // 作業の形式は既定の半精度だと平均が 1/2048 ほどずれるので 32bit 浮動小数にする
-  const opts = $.NSMutableDictionary.dictionary
-  opts.setObjectForKey($.NSNull.null, $.kCIContextWorkingColorSpace)
-  opts.setObjectForKey($.NSNumber.numberWithInt($.kCIFormatRGBAf), $.kCIContextWorkingFormat)
-  const ctx = $.CIContext.contextWithOptions(opts)
-
-  // 面積: R = 欠け、G = 漏れ、B = 正解 を 1 枚にして平均
-  // （アルファ 0 の層は乗算済みで色が消えるので、どれもアルファ 1 にして最大値で重ねる）
-  const packed = comp('CIMaximumCompositing',
-    comp('CIMaximumCompositing', matrix(missing, [1, 0, 0, 0], Z, Z, Z, [0, 0, 0, 1]), matrix(leak, Z, [1, 0, 0, 0], Z, Z, [0, 0, 0, 1])),
-    matrix(T, Z, Z, [1, 0, 0, 0], Z, [0, 0, 0, 1]))
-  const avg = packed.imageByApplyingFilterWithInputParameters('CIAreaAverage', $({ inputExtent: $.CIVector.vectorWithCGRect(full) }))
-  // render:toBitmap: はポインタを渡せないので、1 画素の浮動小数の CGImage にして読む
-  const cg1 = ctx.createCGImageFromRectFormatColorSpace(avg, $.CGRectMake(0, 0, 1, 1), $.kCIFormatRGBAf, $.NSColorSpace.genericRGBColorSpace.CGColorSpace)
-  const px = $.NSBitmapImageRep.alloc.initWithCGImage(cg1).colorAtXY(0, 0)
-  const m = px.redComponent
-  const l = px.greenComponent
-  const t = px.blueComponent
-  // どの層もアルファ 1 なので、平均のアルファが 1 でなければ描けていない
-  if (Math.abs(px.alphaComponent - 1) > 1e-3) throw new Error('面積を測れませんでした')
-
-  const r5 = function (v) { return Math.round(v * 1e5) / 1e5 }
-  // 範囲ごとの誤差の太さ。半分に縮める（2×2 の平均）のを重ねて升ごとの平均にし、範囲に掛かる升の最大を読む
-  const steps = Math.max(1, Math.min(6, Math.round(Math.log(${TRUTH_CELL} * a) / Math.LN2)))
-  const cell = Math.pow(2, steps)
-  let small = packed.imageByClampingToExtent
-  for (let i = 0; i < steps; i++) {
-    const half = $.NSAffineTransform.transform
-    half.scaleXByYBy(0.5, 0.5)
-    const hf = $.CIFilter.filterWithName('CIAffineTransform')
-    hf.setValueForKey(small, 'inputImage')
-    hf.setValueForKey(half, 'inputTransform')
-    small = hf.outputImage
-  }
-  const cw = Math.ceil(ow / cell)
-  const ch = Math.ceil(oh / cell)
-  const regions = []
-  for (let i = 13; i < argv.length; i += 4) {
-    const x0 = Math.max(0, Math.floor(n(argv[i]) * kx / cell))
-    const x1 = Math.min(cw, Math.ceil(n(argv[i + 2]) * kx / cell))
-    const y0 = Math.max(0, Math.floor((oh - n(argv[i + 3]) * ky) / cell))
-    const y1 = Math.min(ch, Math.ceil((oh - n(argv[i + 1]) * ky) / cell))
-    if (x1 <= x0 || y1 <= y0) { regions.push(null); continue }
-    // 範囲を測れなくても、面積と合成画像は出す
-    try {
-      const peak = small.imageByApplyingFilterWithInputParameters('CIAreaMaximum', $({ inputExtent: $.CIVector.vectorWithCGRect($.CGRectMake(x0, y0, x1 - x0, y1 - y0)) }))
-      const cgp = ctx.createCGImageFromRectFormatColorSpace(peak, $.CGRectMake(0, 0, 1, 1), $.kCIFormatRGBAf, $.NSColorSpace.genericRGBColorSpace.CGColorSpace)
-      const pk = $.NSBitmapImageRep.alloc.initWithCGImage(cgp).colorAtXY(0, 0)
-      regions.push({ missing: Math.round(pk.redComponent * cell / a * 10) / 10, leak: Math.round(pk.greenComponent * cell / a * 10) / 10 })
-    } catch (e) {
-      regions.push(null)
-    }
-  }
-  const stats = JSON.stringify({ missing: t > 0 ? r5(m / t) : 0, leak: t > 0 ? r5(l / t) : 0, truth: r5(t), cell: r5(cell / a), regions: regions })
-  if (dest === '') return stats
-
-  // 合成: 市松 → 出力を薄く → 欠け（赤）→ 漏れ（青）
-  const checker = $.CIFilter.filterWithName('CICheckerboardGenerator')
-  checker.setValueForKey($.CIVector.vectorWithXY(0, 0), 'inputCenter')
-  checker.setValueForKey($.CIColor.colorWithRedGreenBlue(1, 1, 1), 'inputColor0')
-  checker.setValueForKey($.CIColor.colorWithRedGreenBlue(0.78, 0.78, 0.78), 'inputColor1')
-  checker.setValueForKey($.NSNumber.numberWithDouble(8), 'inputWidth')
-  checker.setValueForKey($.NSNumber.numberWithDouble(1), 'inputSharpness')
-  const bg = checker.outputImage.imageByCroppingToRect(full)
-  const faded = matrix(out, [1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 0.45], Z)
-  // 重みを α に、色は固定
-  const tint = function (im, r, g, b) { return matrix(im, Z, Z, Z, [0.75, 0, 0, 0], [r, g, b, 0]) }
-  let img = comp('CISourceOverCompositing', faded, bg)
-  img = comp('CISourceOverCompositing', tint(missing, 0xef / 255, 0x44 / 255, 0x44 / 255), img)
-  img = comp('CISourceOverCompositing', tint(leak, 0x3b / 255, 0x82 / 255, 0xf6 / 255), img).imageByCroppingToRect(full)
-  const cg = ctx.createCGImageFromRectFormatColorSpace(img, full, $.kCIFormatRGBA8, $.NSColorSpace.sRGBColorSpace.CGColorSpace)
-  const rep = $.NSBitmapImageRep.alloc.initWithCGImage(cg)
-  const png = rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $())
-  if (!png.writeToFileAtomically(dest, true)) throw new Error('書けません: ' + dest)
-
-  return stats
-}`
-
 /** 入力画像の隣の正解アルファのパス（<名前>.alpha.png）。正解アルファ自身には無い */
 export function truthPathFor(input: string): string | undefined {
   const stem = input.match(/^(.*[^/])\.[^./]+$/)?.[1]
   return stem === undefined || stem.endsWith('.alpha') ? undefined : `${stem}.alpha.png`
 }
 
-/** 差分を書くコマンド。src は出力画像（読んだときの写し）、out は書き出す PNG */
+/** 差分を測る kiri compare の引数。src は出力画像（読んだときの写し）、out は合成画像を書く PNG（空なら測るだけ） */
 export function truthArgv(
-  img: Pick<ReviewImage, 'width' | 'height'>,
   m: Pick<KiriMapping, 'source' | 'content'>,
   src: string,
   truth: string,
-  /** 合成画像の書き出し先。空なら測るだけ */
   out: string,
-  /** 誤差の太さを測る範囲（kiri の指摘） */
+  /** 誤差の太さを測る範囲（kiri の指摘。出力画像の画素で、右と下の端を含まない） */
   regions: readonly Pick<KiriRegion, 'x0' | 'y0' | 'x1' | 'y1'>[] = [],
 ): string[] {
-  return ['osascript', '-l', 'JavaScript', '-e', TRUTH_JXA, src, truth, out,
-    ...[img.width, img.height, ...m.source, ...m.content, ...regions.flatMap(r => [r.x0, r.y0, r.x1, r.y1])].map(String)]
+  const px = (v: number) => Math.max(0, Math.round(v))
+  return [KIRI, 'compare', src, '--truth', truth,
+    '--source-rect', m.source.map(px).join(','), '--content-rect', m.content.map(px).join(','),
+    ...regions.flatMap(r => ['--region', [px(r.x0), px(r.y0), Math.max(px(r.x0), px(r.x1) - 1), Math.max(px(r.y0), px(r.y1) - 1)].join(',')]),
+    ...(out === '' ? [] : ['-o', out, '--force']),
+    '--json']
 }
 
 /** 見立ての境。正解の縁の誤差（幾何の当てはめで ±2〜4px）より確かに太ければ当たり、それより細ければ外れ */
@@ -1436,15 +1316,15 @@ export function truthNote(code: string, t: RegionTruth | undefined): string {
 
 export type TruthStats = { missing: number; leak: number; regions: Record<string, RegionTruth> }
 
-/** TRUTH_JXA の標準出力を読む。regions は渡した範囲と同じ順。形が違えば undefined */
+/** kiri compare の --json の結果を読む。regions は渡した範囲と同じ順。形が違えば undefined */
 export function parseTruth(stdout: string, regions: readonly KiriRegion[]): TruthStats | undefined {
   const v = parseJson(stdout.trim()) as { missing?: unknown; leak?: unknown; regions?: unknown } | undefined
   if (typeof v?.missing !== 'number' || typeof v.leak !== 'number') return undefined
   const list = Array.isArray(v.regions) ? v.regions : []
   const found = regions.flatMap((r, i): [string, RegionTruth][] => {
-    const t = list[i] as { missing?: unknown; leak?: unknown } | null | undefined
-    return typeof t?.missing === 'number' && typeof t.leak === 'number' && Number.isFinite(t.missing) && Number.isFinite(t.leak)
-      ? [[regionKey(r), { missing: t.missing, leak: t.leak }]]
+    const t = list[i] as { missing_px?: unknown; leak_px?: unknown } | null | undefined
+    return typeof t?.missing_px === 'number' && typeof t.leak_px === 'number' && Number.isFinite(t.missing_px) && Number.isFinite(t.leak_px)
+      ? [[regionKey(r), { missing: t.missing_px, leak: t.leak_px }]]
       : []
   })
   return { missing: v.missing, leak: v.leak, regions: Object.fromEntries(found) }
@@ -1455,7 +1335,7 @@ async function measureTruth($: EngineInterface, img: ReviewImage, out: string): 
   const m = img.kiri?.mapping
   if (img.truth === undefined || m === undefined) throw new Error('正解アルファがありません')
   const regions = img.kiri?.regions ?? []
-  const stats = parseTruth(await run($, truthArgv(img, m, img.snapshot || img.path, img.truth, out, regions)), regions)
+  const stats = parseTruth(await kiriRun($, truthArgv(m, await readable($, img.snapshot || img.path), img.truth, out, regions)), regions)
   if (stats === undefined) throw new Error('差分の結果が読めません')
   await markMeasured($, img, stats.regions)
   return stats
@@ -1489,14 +1369,8 @@ async function buildDiff($: EngineInterface, img: ReviewImage): Promise<ReviewDi
   const file = `${dir}/truth-diff.png`
   const jpg = `${dir}/truth-diff.jpg`
   const stats = await measureTruth($, img, file)
-  let preview = ''
-  for (const [side, q] of ZOOM_STEPS) {
-    await run($, ['sips', '-s', 'format', 'jpeg', '-s', 'formatOptions', String(q), '-Z', String(side), file, '--out', jpg])
-    preview = (await $.fs.read(jpg, { as: 'bytes' })).base64
-    if (preview.length <= MAX_B64) break
-  }
-  const d = dims(await run($, ['sips', '-g', 'pixelWidth', '-g', 'pixelHeight', jpg]))
-  return { path: img.path, version: img.version ?? 1, file, shot: { preview, previewWidth: d.w, previewHeight: d.h }, missing: stats.missing, leak: stats.leak }
+  const shot = await fitShot($, side => cropArgv(file, undefined, { w: side, h: side }, jpg, CHECKER), jpg)
+  return { path: img.path, version: img.version ?? 1, file, shot, missing: stats.missing, leak: stats.leak }
 }
 
 /** いま出している画像の今の版の差分だけ使う */
@@ -1566,13 +1440,6 @@ async function run($: EngineInterface, argv: string[]): Promise<string> {
   const r = await $.process.run(argv, { timeoutMs: 60_000 })
   if (r.exitCode !== 0) throw new Error(`${argv[0]}: ${r.stderr.trim() || r.exitCode}`)
   return r.stdout
-}
-
-function dims(out: string): { w: number; h: number } {
-  const w = Number(out.match(/pixelWidth:\s*(\d+)/)?.[1])
-  const h = Number(out.match(/pixelHeight:\s*(\d+)/)?.[1])
-  if (!(w > 0 && h > 0)) throw new Error('画像の寸法が読めません')
-  return { w, h }
 }
 
 /** パスごとに決まる短い名前（FNV-1a）。版の写しのファイル名に使う */
@@ -1674,49 +1541,34 @@ async function pruneVersions($: EngineInterface, orphanBefore: number = Infinity
 /** 画像を読み、ペイン用の縮小 JPEG と一覧用のサムネイルを作る（state には触らない） */
 async function load($: EngineInterface, path: string): Promise<ReviewImage> {
   const st = await $.fs.stat(path, { resolve: true })
-  // 相対パスのままだと、`-` で始まる名前が sips や cp のオプションに読まれる
+  // 相対パスのままだと、`-` で始まる名前が kiri や cp のオプションに読まれる
   const abs = st.realPath ?? (path.startsWith('/') ? path : `${await $.session.cwd().catch(() => '.')}/${path}`)
-  // sips の寸法は回転前の画素。iPhone の HEIC は「回して表示」の指定を持つので、
-  // 向きは Quick Look の縮小画像（正立）から取り、縦横が入れ替わっていれば合わせる
-  const info = await run($, ['sips', '-g', 'pixelWidth', '-g', 'pixelHeight', '-g', 'hasAlpha', abs])
-  const raw = dims(info)
-  const hasAlpha = /hasAlpha:\s*yes/.test(info)
   // 版の mtime は写したあとに読んだもの
   const { path: snap, mtimeMs } = await snapshot($, abs, st.mtimeMs ?? 0)
+  const src = await readable($, abs)
   const dir = `${$.plugin.root}/.cache`
   await run($, ['mkdir', '-p', dir])
-  const thumbPng = `${dir}/${baseName(abs)}.png`
   const out = `${dir}/preview.jpg`
+  // kiri は EXIF の向きを当てて読むので、寸法も縮小も表示の向きで返る。
+  // JPEG にすると透過が消えるので、市松模様の上に重ねてから縮める（背景の残りが見える）
   let preview = ''
+  let shot: ReturnType<typeof parseShot> | undefined
   for (const [size, q] of [[640, 70], [480, 55], [360, 45], [260, 40]] as const) {
-    await run($, ['rm', '-f', thumbPng])
-    if (hasAlpha) {
-      // JPEG にすると透過が消えるので、市松模様の上に重ねてから縮める（背景の残りが見える）
-      const k = Math.min(1, size / Math.max(raw.w, raw.h))
-      await run($, ['osascript', '-l', 'JavaScript', '-e', CROP_JXA, abs, thumbPng,
-        ...[raw.w, raw.h, 0, 0, raw.w, raw.h, Math.max(1, Math.round(raw.w * k)), Math.max(1, Math.round(raw.h * k))].map(String), CHECKER])
-    } else {
-      await run($, ['qlmanage', '-t', '-s', String(size), '-o', dir, abs])
-    }
-    await run($, ['sips', '-s', 'format', 'jpeg', '-s', 'formatOptions', String(q), thumbPng, '--out', out])
-    const { base64 } = await $.fs.read(out, { as: 'bytes' })
-    preview = base64
-    if (base64.length <= MAX_B64) break
+    shot = parseShot(await kiriRun($, cropArgv(src, undefined, { w: size, h: size }, out, CHECKER, { quality: q })))
+    preview = (await $.fs.read(out, { as: 'bytes' })).base64
+    if (preview.length <= MAX_B64) break
   }
-  const p = dims(await run($, ['sips', '-g', 'pixelWidth', '-g', 'pixelHeight', out]))
-  // 縮小画像は正立しているので、そこからさらに縮める
+  if (shot === undefined) throw new Error('縮小画像を作れませんでした')
+  const p = shot.out
+  // 縮小画像から、さらに縮める
   const small = `${dir}/thumb.jpg`
-  await run($, ['sips', '-s', 'format', 'jpeg', '-s', 'formatOptions', '50', '-Z', String(THUMB), out, '--out', small])
+  await kiriRun($, cropArgv(out, undefined, { w: THUMB, h: THUMB }, small, CHECKER, { quality: 50 }))
   const { base64: thumb } = await $.fs.read(small, { as: 'bytes' })
   const ts = Math.min(1, THUMB / Math.max(p.w, p.h))
-  // 正方形に近い画像は縮小で縦横が丸まるので、向きが逆のときだけ回っているとみなす
-  const isTurned = (raw.w > raw.h && p.w < p.h) || (raw.w < raw.h && p.w > p.h)
-  const w = isTurned ? raw.h : raw.w
-  const h = isTurned ? raw.w : raw.h
   return {
     path: abs,
-    width: w,
-    height: h,
+    width: shot.source.w,
+    height: shot.source.h,
     preview,
     previewWidth: p.w,
     previewHeight: p.h,
@@ -1724,7 +1576,7 @@ async function load($: EngineInterface, path: string): Promise<ReviewImage> {
     thumbWidth: Math.max(1, Math.round(p.w * ts)),
     thumbHeight: Math.max(1, Math.round(p.h * ts)),
     mtimeMs,
-    hasAlpha,
+    hasAlpha: shot.hasAlpha,
     snapshot: snap,
     version: 1,
   }
@@ -2023,7 +1875,7 @@ async function openAndReport($: EngineInterface, paths: readonly string[], repla
   }
 }
 
-/** クリップボードに画像そのものを入れる osascript の引数。PNG は透過を残すため PNGf で、それ以外は JPEG で渡す */
+/** クリップボードに画像そのものを入れる osascript の引数（macOS）。PNG は透過を残すため PNGf で、それ以外は JPEG で渡す */
 export function copyImageArgv(path: string, png?: string): string[] {
   const as = png === undefined && /\.jpe?g$/i.test(path) ? 'JPEG picture' : '«class PNGf»'
   return [
@@ -2035,15 +1887,44 @@ export function copyImageArgv(path: string, png?: string): string[] {
   ]
 }
 
-/** 元画像を（縮小せず）クリップボードへ。JPEG と PNG 以外は PNG に変えてから入れる */
+/** Linux でクリップボードに PNG を入れる候補（Wayland は wl-copy、X は xclip）。前から順に試す */
+export function copyImageLinuxArgv(png: string): string[][] {
+  return [
+    ['sh', '-c', 'exec wl-copy --type image/png < "$1"', 'sh', png],
+    ['xclip', '-selection', 'clipboard', '-t', 'image/png', '-i', png],
+  ]
+}
+
+/**
+ * 元画像を（縮小せず）クリップボードへ。macOS は osascript で、JPEG と PNG 以外は kiri で PNG に変えてから入れる。
+ * osascript が無ければ（Linux）、PNG にして wl-copy か xclip で入れる
+ */
 async function copyImage($: EngineInterface, path: string): Promise<void> {
-  if (/\.(jpe?g|png)$/i.test(path)) {
-    await run($, copyImageArgv(path))
-    return
+  let png: string | undefined
+  const toPng = async () => {
+    if (png !== undefined) return png
+    const to = `${$.plugin.root}/.cache/clipboard.png`
+    await kiriRun($, [KIRI, 'convert', await readable($, path), '-o', to, '--force', '--json'])
+    png = to
+    return to
   }
-  const png = `${$.plugin.root}/.cache/clipboard.png`
-  await run($, ['sips', '-s', 'format', 'png', path, '--out', png])
-  await run($, copyImageArgv(path, png))
+  const isPlain = /\.(jpe?g|png)$/i.test(path)
+  try {
+    await run($, copyImageArgv(path, isPlain ? undefined : await toPng()))
+    return
+  } catch {
+    // macOS でなければ、下の道具で
+  }
+  const file = /\.png$/i.test(path) ? path : await toPng()
+  for (const argv of copyImageLinuxArgv(file)) {
+    try {
+      await run($, argv)
+      return
+    } catch {
+      // 次の道具へ
+    }
+  }
+  throw new Error('クリップボードに入れられませんでした（macOS の osascript、Linux の wl-copy / xclip のどれも使えません）')
 }
 
 /** 状態ごとの枠と番号の色。未送信と「まだ」は赤、送信済みは灰、確認待ちは橙、直ったは緑 */

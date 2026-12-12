@@ -640,8 +640,64 @@ pub struct ProcessReport {
     /// 回転した場合のみ出す。convert / resize は回さないのでキーごと現れない
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rotate: Option<RotateReport>,
+    /// `kiri crop` だけが出す。ほかのコマンドではキーごと現れない
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crop: Option<CropReport>,
     pub elapsed_ms: u128,
     pub warnings: Vec<Warning>,
+}
+
+/// `kiri crop` が切り出したもの。
+///
+/// **見せるための画像を作る側が、元の座標へ戻すのに要る値を返す。** 切り出した
+/// 矩形は `--rect` を省けば画像全体で、出力の寸法は `outputs[]` が言う
+#[derive(Debug, Serialize)]
+pub struct CropReport {
+    /// 切り出した入力の矩形（`[x1, y1, x2, y2]`、両端を含む。EXIF の向きを適用した後の画素）
+    pub rect: [u32; 4],
+    /// 入力に不透明でない画素が 1 つでもあったか（`info` の `has_alpha` と同じ意味）
+    pub source_has_alpha: bool,
+    /// 透過を市松模様の上に重ねたか（`--checker`）
+    pub checker: bool,
+}
+
+/// `kiri compare` の結果。
+///
+/// **`ProcessReport` ではない。** 読むのは 2 枚（出力と正解）で、書くのは
+/// 任意の合成画像 1 枚である。`outputs[]` の形に入れると、測った値の置き場が無い
+#[derive(Debug, Serialize)]
+pub struct CompareReport {
+    /// 契約の版。`SCHEMA_VERSION` を参照
+    pub schema_version: u32,
+    /// 突き合わせた出力画像
+    pub input: String,
+    /// 正解アルファ
+    pub truth: String,
+    /// 正解（入力画像の座標）のうち、出力に写った矩形。`--source-rect` の値
+    pub source_rect: [u32; 4],
+    /// `source_rect` が写った出力の矩形。`--content-rect` の値
+    pub content_rect: [u32; 4],
+    /// 欠け: 正解では商品なのに出力に無い量（正解の商品の面積に対する割合）
+    pub missing: f64,
+    /// 漏れ: 正解では背景なのに出力にある量（正解の商品の面積に対する割合）
+    pub leak: f64,
+    /// 正解の商品が出力画像に占める割合
+    pub truth_area: f64,
+    /// 太さを測った升の一辺（入力画像の px）
+    pub cell_px: f64,
+    /// `--region` ごとの誤差の太さ。渡した順に並ぶ。画像の外の範囲は null
+    pub regions: Vec<Option<RegionError>>,
+    /// 合成画像を書いた先（`-o`）。書かなければ null
+    pub output: Option<String>,
+    pub elapsed_ms: u128,
+    pub warnings: Vec<Warning>,
+}
+
+/// 範囲 1 つの誤差の太さ（入力画像の px）
+#[derive(Debug, Serialize)]
+pub struct RegionError {
+    pub missing_px: f64,
+    pub leak_px: f64,
 }
 
 /// 素材そのものの出来（`kiri::quality`、Phase 38）。`info` と `cutout` が返す。

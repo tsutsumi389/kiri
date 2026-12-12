@@ -349,6 +349,24 @@ pub fn parse_bbox(s: &str) -> Result<[f64; 4], String> {
     Ok(bbox)
 }
 
+/// `x1,y1,x2,y2` を画素の整数で受け付ける（両端を含む）。
+///
+/// **`outputs[].source_rect` と同じ綴りにする。** 結果の矩形をそのまま次の
+/// 呼び出しへ渡せることが要点で、`x,y,w,h` にすると書き写す側が毎回変換する
+pub fn parse_rect(s: &str) -> Result<[u32; 4], String> {
+    let parts = split_fields(s, 4)?;
+    let mut v = [0u32; 4];
+    for (slot, p) in v.iter_mut().zip(&parts) {
+        *slot = p
+            .parse::<u32>()
+            .map_err(|_| format!("'{p}' は 0 以上の整数の画素座標ではありません"))?;
+    }
+    if v[0] > v[2] || v[1] > v[3] {
+        return Err(format!("'{s}' は x1<=x2, y1<=y2 を満たしていません"));
+    }
+    Ok(v)
+}
+
 /// `x,y` を受け付ける。
 pub fn parse_point(s: &str) -> Result<[f64; 2], String> {
     let v = parse_numbers(s, 2)?;

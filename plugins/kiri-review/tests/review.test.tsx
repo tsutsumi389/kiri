@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import { MAX_B64, describeRect, fractionToRect, outputPath, svgFor } from '../hooks/register'
+import { fakeKiri } from './fixtures/run'
 
 const IMG = { width: 800, height: 600 }
 const PANE = { component: 'Pane', requestId: 'kiri-review' } as const
@@ -36,9 +37,9 @@ describe('範囲と書き出し先', () => {
 test('画像を開き、コメントして Claude に送る', async ($, on) => {
   on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs: 1, isLink: false, realPath: '/w/out.png' } }) as never)
   on('fs.read', () => ({ value: { base64: 'A'.repeat(110000) } }) as never)
+  const kiri = fakeKiri(() => 'pixelWidth: 800\n  pixelHeight: 600')
   on('process.run', (_$, e) => {
-    const out = e.argv.at(-1) === '/w/out.png' ? 'pixelWidth: 800\n  pixelHeight: 600' : 'pixelWidth: 640\n  pixelHeight: 480'
-    return { value: { exitCode: 0, stdout: out, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    return kiri(e.argv)
   })
   on('ui.open', () => ({ value: { isPlaced: true } }) as never)
   on('ui.toast', () => ({ value: undefined }) as never)
@@ -84,13 +85,22 @@ test('画像を開き、コメントして Claude に送る', async ($, on) => {
 test('回して表示する画像は向きを合わせる', async ($, on) => {
   on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs: 1, isLink: false, realPath: '/w/v.heic' } }) as never)
   on('fs.read', () => ({ value: { base64: 'QUJD' } }) as never)
+  const kiri = fakeKiri(() => 'pixelWidth: 3024\n  pixelHeight: 4032')
+  const ran: string[][] = []
   on('process.run', (_$, e) => {
-    const out = e.argv.at(-1) === '/w/v.heic' ? 'pixelWidth: 4032\n  pixelHeight: 3024' : 'pixelWidth: 480\n  pixelHeight: 640'
-    return { value: { exitCode: 0, stdout: out, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    ran.push([...e.argv])
+    return kiri(e.argv)
   })
   on('ui.open', () => ({ value: { isPlaced: true } }) as never)
   const r = await $.command.run({ command: 'kiri-review', args: 'v.heic' } as never)
+  // kiri は EXIF の向きを当てて表示の向きの寸法を返す
   expect(r.text).toContain('3024×4032')
+  // kiri は HEIC を読めないので、回転の指定を残す JPEG の写しを sips で作って渡す
+  const sips = ran.find(a => a[0] === 'sips')
+  expect(sips?.slice(0, 4)).toEqual(['sips', '-s', 'format', 'jpeg'])
+  const converted = sips?.at(-1) ?? ''
+  expect(converted).toMatch(/\/\.cache\/converted\/[0-9a-f]{8}-1\.jpg$/)
+  expect(ran.find(a => a[1] === 'crop')?.[2]).toBe(converted)
 })
 
 test('いちばん重い画像でも SVG の上限に収まる', async () => {

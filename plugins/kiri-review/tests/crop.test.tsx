@@ -1,11 +1,11 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { CROP_JXA, cropCommands, cropRect, cropSize, promptFor } from '../hooks/register'
+import { CHECKER, cropArgv, cropCommand, cropRect, cropSize, promptFor, rectArg } from '../hooks/register'
+import { fakeKiri } from './fixtures/run'
 
 const IMG = { path: '/w/a.jpg', width: 800, height: 600 }
 const PANE = { component: 'Pane', requestId: 'kiri-review' } as const
 const PROPS = { title: 'kiri review', isFocused: false, bodyColumns: 80 }
-const PLAIN = 'pixelWidth: 800\n  pixelHeight: 600\n  hasAlpha: no\n  orientation: <nil>'
 
 describe('切り抜く範囲', () => {
   test('辺の 15% の余白を付け、画像の中に収める', async () => {
@@ -23,23 +23,20 @@ describe('切り抜く範囲', () => {
 
 describe('切り抜きの手順', () => {
   const c = { x0: 200, y0: 100, x1: 400, y1: 300 }
-  test('透過も回転も無ければ sips で切り抜き、長辺を合わせる', async () => {
-    expect(cropCommands(IMG, c, PLAIN, '/c/1.png')).toEqual([
-      ['sips', '-c', '260', '260', '--cropOffset', '70', '170', '-s', 'format', 'png', '/w/a.jpg', '--out', '/c/1.png'],
-      ['sips', '-Z', '512', '/c/1.png'],
+  test('kiri crop で余白を付けた範囲を切り出し、長辺をそろえてマゼンタに重ねる', async () => {
+    expect(cropCommand(IMG, '/w/a.jpg', c, '/c/1.png')).toEqual([
+      'kiri', 'crop', '/w/a.jpg', '--rect', '170,70,429,329', '--width', '512', '--height', '512', '--fit', 'exact',
+      '--allow-upscale', '--background', '#ff00c8', '--flatten', '-o', '/c/1.png', '--force', '--json',
     ])
-    // 寸法を変えなくてよければ縮めない
-    expect(cropCommands(IMG, { x0: 0, y0: 0, x1: 700, y1: 500 }, PLAIN, '/c/2.png')).toHaveLength(1)
   })
-  test('透過・回転指定・HEIC・寸法の入れ替わりは JXA で、マゼンタに重ねる', async () => {
-    const jxa = (img: typeof IMG, info: string) => cropCommands(img, c, info, '/c/1.png')
-    const expected = [['osascript', '-l', 'JavaScript', '-e', CROP_JXA, '/w/a.jpg', '/c/1.png',
-      '800', '600', '170', '70', '260', '260', '512', '512', 'ff00c8']]
-    expect(jxa(IMG, PLAIN.replace('hasAlpha: no', 'hasAlpha: yes'))).toEqual(expected)
-    expect(jxa(IMG, PLAIN.replace('<nil>', '3'))).toEqual(expected)
-    expect(jxa(IMG, 'pixelWidth: 600\n  pixelHeight: 800\n  hasAlpha: no')).toEqual(expected)
-    expect(jxa({ ...IMG, path: '/w/v.HEIC' }, PLAIN)[0]?.[0]).toBe('osascript')
-    expect(jxa(IMG, PLAIN.replace('<nil>', '1'))[0]?.[0]).toBe('sips')
+  test('矩形は両端を含む x1,y1,x2,y2 で渡す', async () => {
+    expect(rectArg({ x: 0, y: 0, w: 800, h: 600 })).toBe('0,0,799,599')
+  })
+  test('市松模様は --checker、範囲を省けば全体、品質は最後に足す', async () => {
+    expect(cropArgv('/w/a.png', undefined, { w: 640, h: 640 }, '/c/p.jpg', CHECKER, { quality: 70 })).toEqual([
+      'kiri', 'crop', '/w/a.png', '--width', '640', '--height', '640', '--allow-upscale', '--checker',
+      '--quality', '70', '-o', '/c/p.jpg', '--force', '--json',
+    ])
   })
 })
 
@@ -64,17 +61,14 @@ test('送るときにコメントごとの切り抜きを書き、失敗した�
   const ran: string[][] = []
   on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs: 1, isLink: false, realPath: '/w/out.png' } }) as never)
   on('fs.read', () => ({ value: { base64: 'QUJD' } }) as never)
+  const kiri = fakeKiri(() => ({ w: 800, h: 600, alpha: true }))
   on('process.run', (_$, e) => {
     ran.push([...e.argv])
-    const argv = e.argv
     // 2 つ目のコメントの切り抜きだけ失敗させる
-    if (argv[0] === 'osascript' && argv.some(a => a.includes('-2-'))) {
-      return { value: { exitCode: 1, stdout: '', stderr: 'boom', isStdoutTruncated: false, isStderrTruncated: false } }
+    if (e.argv[1] === 'crop' && e.argv.some(a => a.includes('-2-'))) {
+      return { value: { exitCode: 2, stdout: '{"error":{"code":"INVALID_BBOX","message":"boom"}}', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }
-    const out = argv.includes('hasAlpha')
-      ? 'pixelWidth: 800\n  pixelHeight: 600\n  hasAlpha: yes\n  orientation: <nil>'
-      : argv.at(-1) === '/w/out.png' ? 'pixelWidth: 800\n  pixelHeight: 600' : 'pixelWidth: 640\n  pixelHeight: 480'
-    return { value: { exitCode: 0, stdout: out, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    return kiri(e.argv)
   })
   on('ui.open', () => ({ value: { isPlaced: true } }) as never)
   on('ui.toast', () => ({ value: undefined }) as never)
@@ -99,11 +93,11 @@ test('送るときにコメントごとの切り抜きを書き、失敗した�
   expect(lines[at + 1]).toMatch(/^ {3}切り抜き: .*\/\.cache\/crops\/\d+-1-out\.png（Read で開いて確認できます）$/)
   expect(lines[at + 2]).toMatch(/^2\. x 400–600.*: 影が濃い$/)
   expect(lines[at + 3]).toBe('3. 画像全体: 全体に暗い')
-  // 透過 PNG なので JXA でマゼンタに重ねる。画像全体のコメントは切り抜かない
-  const osa = ran.filter(a => a[0] === 'osascript' && a.some(x => x.includes('/.cache/crops/')))
-  expect(osa).toHaveLength(2)
-  expect(osa[0]?.at(-1)).toBe('ff00c8')
-  // 寸法は 1 枚につき 1 回だけ読む
-  expect(ran.filter(a => a.includes('orientation'))).toHaveLength(1)
+  // kiri crop でマゼンタに重ねる。画像全体のコメントは切り抜かない
+  const crops = ran.filter(a => a[1] === 'crop' && a.some(x => x.includes('/.cache/crops/')))
+  expect(crops).toHaveLength(2)
+  expect(crops[0]).toEqual(expect.arrayContaining(['--background', '#ff00c8', '--flatten']))
+  // macOS の道具は使わない
+  expect(ran.some(a => a[0] === 'sips' || a[0] === 'osascript' || a[0] === 'qlmanage')).toBe(false)
   await ui.unmount()
 })

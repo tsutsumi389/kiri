@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import { isSendable, markReplaced, markSent, openCounts, promptFor } from '../hooks/register'
+import { fakeKiri } from './fixtures/run'
 
 const PANE = { component: 'Pane', requestId: 'kiri-review' } as const
 const PROPS = { title: 'kiri review', isFocused: false, bodyColumns: 80 }
@@ -38,9 +39,9 @@ test('送ったコメントは残り、差し替わったら確認待ちにな�
   on('fs.stat', (_$, e) =>
     ({ value: { kind: 'file', size: 1, mtimeMs: mtime, isLink: false, realPath: `/w/${(e as { path: string }).path.split('/').at(-1)}` } }) as never)
   on('fs.read', () => ({ value: { base64: 'QUJD' } }) as never)
+  const kiri = fakeKiri(() => 'pixelWidth: 800\n  pixelHeight: 600')
   on('process.run', (_$, e) => {
-    const p = e.argv.at(-1) ?? ''
-    return ok(p.startsWith('/w/') || p.includes('/versions/') ? 'pixelWidth: 800\n  pixelHeight: 600' : 'pixelWidth: 640\n  pixelHeight: 480')
+    return kiri(e.argv)
   })
   on('ui.open', () => ({ value: { isPlaced: true } }) as never)
   on('ui.toast', (_$, e) => {

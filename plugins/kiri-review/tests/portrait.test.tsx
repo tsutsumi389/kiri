@@ -1,14 +1,15 @@
 import { expect, test } from 'claude-code/testing'
 import { MAX_B64 } from '../hooks/register'
+import { fakeKiri } from './fixtures/run'
 
 const B64 = 'A'.repeat(MAX_B64)
 
 test('縦長の画像でも描けて、右下をドラッグで選べる', async ($, on) => {
   on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs: 1, isLink: false, realPath: '/w/v.heic' } }) as never)
   on('fs.read', () => ({ value: { base64: B64 } }) as never)
+  const kiri = fakeKiri(() => 'pixelWidth: 3024\n  pixelHeight: 4032')
   on('process.run', (_$, e) => {
-    const out = e.argv.at(-1) === '/w/v.heic' ? 'pixelWidth: 4032\n  pixelHeight: 3024' : 'pixelWidth: 480\n  pixelHeight: 640'
-    return { value: { exitCode: 0, stdout: out, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    return kiri(e.argv)
   })
   on('ui.open', () => ({ value: { isPlaced: true } }) as never)
   on('ui.toast', () => ({ value: undefined }) as never)

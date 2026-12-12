@@ -7,6 +7,7 @@ mod analysis;
 mod batch;
 mod compose;
 mod finish;
+mod inspect;
 mod lint;
 mod mask;
 mod settings;
@@ -27,5 +28,6 @@ pub(super) fn fields() -> Vec<FieldEntry> {
     out.extend(batch::entries());
     out.extend(mask::touches_edge());
     out.extend(compose::entries());
+    out.extend(inspect::entries());
     out
 }

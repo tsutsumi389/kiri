@@ -4,7 +4,7 @@ AIエージェントから使われることを前提とした、EC商品画像�
 
 単色背景の商品写真を対象に、背景透過の切り抜き・リサイズ・回転・キャンバス配置・Web配信形式への変換を1コマンドで行う。
 
-> **開発中です。** 主要なコマンドは一通り動作します（`info` / `convert` / `resize` / `rotate` / `cutout` / `batch` / `schema` / `model`）。
+> **開発中です。** 主要なコマンドは一通り動作します（`info` / `convert` / `resize` / `rotate` / `crop` / `compare` / `cutout` / `batch` / `schema` / `model`）。
 > 帯だけの closed-form matting は `--matting closed-form` として入りましたが、
 > **狙っていた「柔らかい輪郭」には当たりませんでした**（当たった先は織り目のある
 > 実写背景です。[3 つ目の値](docs/commands/05-3-boundary.md#closed-form-は織り目に効き柔らかい輪郭には効かない)）。
@@ -77,6 +77,8 @@ kiri 本体は別に入れておく（`cargo install --path .`）。
 | `kiri convert` | 形式を変換する | [04-convert-resize-rotate.md](docs/commands/04-convert-resize-rotate.md) |
 | `kiri resize` | 大きさを変える | [04-convert-resize-rotate.md](docs/commands/04-convert-resize-rotate.md) |
 | `kiri rotate` | 回す。90 度単位は無劣化 | [04-convert-resize-rotate.md](docs/commands/04-convert-resize-rotate.md) |
+| `kiri crop` | 矩形を切り出して寸法を合わせる。透過は市松模様の上にも重ねられる | [10-crop-compare.md](docs/commands/10-crop-compare.md) |
+| `kiri compare` | 切り抜きの結果を正解アルファと突き合わせ、欠けと漏れを測る | [10-crop-compare.md](docs/commands/10-crop-compare.md) |
 | `kiri cutout` | **背景を透過して切り抜く。**キャンバス配置・影・反射・規格判定まで | [05-cutout.md](docs/commands/05-cutout.md) |
 | `kiri batch` | spec を渡してまとめて処理する。セット内で大きさと余白、色と露出を揃える。`--state` で止まった実行を続きから流し、変えた項目だけをやり直す | [06-batch.md](docs/commands/06-batch.md) |
 | `kiri lint` | 既存の画像をモール規格で検査する | [07-lint.md](docs/commands/07-lint.md) |

@@ -828,6 +828,40 @@ fn every_published_field_exists_in_the_result() {
             "--size-range",
         ])
     });
+    // **`crop` と `compare` は専用の実行が要る。** crop は `--checker` で、
+    // compare は正解アルファ（ここでは入力そのものを PNG にしたもの）と
+    // `-o` を渡して、`output` も null でない形で出す
+    let cropped = run(&[
+        "crop",
+        input.to_str().unwrap(),
+        "-o",
+        output.to_str().unwrap(),
+        "--rect",
+        "10,10,99,99",
+        "--checker",
+        "--dry-run",
+        "--json",
+    ]);
+    let compared = {
+        let truth = write_png(dir.path(), "truth.png", &img);
+        let (w, h) = (img.width() - 1, img.height() - 1);
+        let rect = format!("0,0,{w},{h}");
+        run(&[
+            "compare",
+            input.to_str().unwrap(),
+            "--truth",
+            truth.to_str().unwrap(),
+            "--source-rect",
+            &rect,
+            "--content-rect",
+            &rect,
+            "--region",
+            "0,0,31,31",
+            "-o",
+            dir.path().join("diff.png").to_str().unwrap(),
+            "--json",
+        ])
+    };
     let segmented = segment_ready().then(|| {
         (
             run(&[
@@ -899,6 +933,8 @@ fn every_published_field_exists_in_the_result() {
                 "rotate" => &turned,
                 "convert" => &converted,
                 "resize" => &resized,
+                "crop" => &cropped,
+                "compare" => &compared,
                 "cutout" => &cutout,
                 other => panic!("{path} が未知のコマンド {other} を名指ししている"),
             };

@@ -3,6 +3,7 @@ import { describe, expect, test } from 'claude-code/testing'
 import {
   KIRI_COLOR, MAX_B64, inputLines, inputToOutput, kiriInfos, outputToInput, promptFor, repairLine, svgFor,
 } from '../hooks/register'
+import { fakeKiri } from './fixtures/run'
 import { CANVAS_REPORT, REPAIRED_REPORT } from './fixtures/kiri'
 
 const PANE = { component: 'Pane', requestId: 'kiri-review' } as const
@@ -103,10 +104,10 @@ test('kiri の結果の指摘を重ね、拡大とコメントにでき、送る
   on('fs.stat', (_$, e) =>
     ({ value: { kind: 'file', size: 1, mtimeMs: mtime, isLink: false, realPath: `/w/${(e as { path: string }).path.split('/').at(-1)}` } }) as never)
   on('fs.read', () => ({ value: { base64: 'QUJD' } }) as never)
+  const kiri = fakeKiri(() => 'pixelWidth: 1000\n  pixelHeight: 1000')
   on('process.run', (_$, e) => {
     ran.push([...e.argv])
-    const p = e.argv.at(-1) ?? ''
-    return ok(p.startsWith('/w/') || p.includes('/versions/') ? 'pixelWidth: 1000\n  pixelHeight: 1000' : 'pixelWidth: 640\n  pixelHeight: 640')
+    return kiri(e.argv)
   })
   on('ui.open', () => ({ value: { isPlaced: true } }) as never)
   on('ui.toast', () => ({ value: undefined }) as never)
@@ -132,7 +133,7 @@ test('kiri の結果の指摘を重ね、拡大とコメントにでき、送る
   // 一押しでその範囲を拡大する
   await ui.press({ key: 'kzoom0' })
   expect(await ui.find({ type: 'Button', key: 'unzoom' })).toBeDefined()
-  expect(ran.some(a => a[0] === 'sips' && a[1] === '-c')).toBe(true)
+  expect(ran.some(a => a[1] === 'crop' && a.includes('--rect'))).toBe(true)
   await ui.press({ key: 'unzoom' })
 
   // 一押しで、警告のコードを含む未送信のコメントになる（二度は足さない）

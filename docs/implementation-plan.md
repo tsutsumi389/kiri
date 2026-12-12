@@ -269,6 +269,7 @@ P1「性能」9 件 = Phase 14〜16）の中身は §5 にある。
 | 数百点の batch を止まっても続きから流す（`--state`） | 46 |
 | 引数の誤りも `--json` なら JSON で返す | 48 |
 | 切り抜いた商品ごとに batch の spec から 1 枚を組む（`compose`） | 49 |
+| kiri-review の画像処理を kiri 自身で行う（`kiri crop` / `kiri compare`） | 50 |
 
 ### 段の記録に残っている的
 
@@ -322,3 +323,4 @@ P1「性能」9 件 = Phase 14〜16）の中身は §5 にある。
 | 28 | Phase 47: 依存の基準を CI で機械に守らせる（cargo-deny と `*-sys` の検査） | [28-phase-47.md](phases/28-phase-47.md) |
 | 29 | Phase 48: 引数の誤りも `--json` なら JSON で返す | [29-phase-48.md](phases/29-phase-48.md) |
 | 30 | Phase 49: 切り抜いた商品ごとに batch の spec から 1 枚を組む（`compose`） | [30-phase-49.md](phases/30-phase-49.md) |
+| 31 | Phase 50: kiri-review の画像処理を kiri 自身で行う（`kiri crop` / `kiri compare`） | [31-phase-50.md](phases/31-phase-50.md) |

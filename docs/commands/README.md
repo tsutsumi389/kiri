@@ -16,6 +16,7 @@
 | 07 | [kiri lint](07-lint.md) | 既存画像をモール規格で検査する |
 | 08 | [kiri compose](08-compose.md) | 素材と文字を 1 枚へ組む |
 | 09 | [kiri model](09-model.md) | セグメンテーションモデルの素性と置き場所 |
+| 10 | [crop / compare](10-crop-compare.md) | 見るための切り出しと、正解アルファとの突き合わせ（kiri-review が使う） |
 
 `kiri cutout` だけは分量が大きいので、更に 6 つへ分けてある。入口は
 [kiri cutout](05-cutout.md#読む順) の「読む順」。

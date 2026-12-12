@@ -171,6 +171,7 @@ mod canvas;
 mod constraints;
 mod contract;
 mod convert;
+mod crop_compare;
 mod cutout;
 mod cutout_rotate;
 mod defaults;

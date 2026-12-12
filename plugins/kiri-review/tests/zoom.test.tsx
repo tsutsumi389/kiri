@@ -2,8 +2,9 @@ import { describe, expect, test } from 'claude-code/testing'
 import type { Mounted, TestBody } from 'claude-code/testing'
 
 import {
-  CHECKER, MAX_B64, carryHistory, mapRect, staleSnapshots, svgFor, viewKey, zoomFractionToRect, zoomRect, zoomSize,
+  MAX_B64, carryHistory, mapRect, staleSnapshots, svgFor, viewKey, zoomFractionToRect, zoomRect, zoomSize,
 } from '../hooks/register'
+import { fakeKiri } from './fixtures/run'
 
 const PANE = { component: 'Pane', requestId: 'kiri-review' } as const
 const PROPS = { title: 'kiri review', isFocused: false, bodyColumns: 80 }
@@ -87,7 +88,7 @@ describe('版', () => {
 
 type World = { mtime: number; alpha: boolean; ran: string[][]; sent: string[] }
 
-/** /w/ の元画像と .cache/versions の写しは 800×600、縮小や拡大は 640×480 として答える */
+/** /w/ の元画像と .cache/versions の写しは 800×600、縮小や拡大は 640×480 として答える（fixtures/run.ts） */
 function world(on: Parameters<TestBody>[1]): World {
   const w: World = { mtime: 1, alpha: false, ran: [], sent: [] }
   on('fs.stat', (_$, e) =>
@@ -97,11 +98,11 @@ function world(on: Parameters<TestBody>[1]): World {
     const b = p.endsWith('zoom-after.jpg') ? 'QUZU' : p.endsWith('zoom-before.jpg') ? 'QkVG' : 'UFJW'
     return { value: { base64: `${b}${w.mtime}` } } as never
   })
+  const kiri = fakeKiri(() => `pixelWidth: 800\n  pixelHeight: 600\n  hasAlpha: ${w.alpha ? 'yes' : 'no'}\n  orientation: <nil>`)
   on('process.run', (_$, e) => {
     w.ran.push([...e.argv])
     const p = e.argv.at(-1) ?? ''
-    const isOriginal = p.startsWith('/w/') || p.includes('/versions/')
-    return ok(isOriginal ? `pixelWidth: 800\n  pixelHeight: 600\n  hasAlpha: ${w.alpha ? 'yes' : 'no'}\n  orientation: <nil>` : 'pixelWidth: 640\n  pixelHeight: 480')
+    return kiri(e.argv)
   })
   on('ui.open', () => ({ value: { isPlaced: true } }) as never)
   on('ui.toast', () => ({ value: undefined }) as never)
@@ -139,7 +140,8 @@ test('選んだ範囲を写しから原寸で切り出して拡大し、拡大�
   // 右下の 1/4（x 400–600, y 300–600）を選んで拡大
   await drag(ui, 40, 15, 59, 29)
   await ui.press({ key: 'zoom' })
-  expect(w.ran).toContainEqual(['sips', '-c', '345', '260', '--cropOffset', '255', '370', '-s', 'format', 'png', snap, '--out', expect.stringMatching(/zoom-after\.png$/)])
+  expect(w.ran).toContainEqual(['kiri', 'crop', snap, '--rect', '370,255,629,599', '--width', '482', '--height', '640', '--fit', 'exact',
+    '--allow-upscale', '--checker', '-o', expect.stringMatching(/zoom-after\.jpg$/), '--force', '--json', '--quality', '75'])
   expect(await picture(ui)).toContain('base64,QUZU1')
   expect(await ui.find({ type: 'Text', text: /x 370–630, y 255–600 px.* の拡大（260×345 px を 640×480 で表示）/ })).toBeDefined()
   // 選んでいた範囲は残り、拡大の上にも重なる
@@ -166,7 +168,7 @@ test('選んだ範囲を写しから原寸で切り出して拡大し、拡大�
   // コメントの「拡大」からも開ける（拡大の範囲はコメントの範囲から）
   const before = w.ran.length
   await ui.press({ key: 'zoom1' })
-  expect(w.ran.slice(before)).toContainEqual(expect.arrayContaining(['sips', '-c', '--cropOffset', snap]))
+  expect(w.ran.slice(before)).toContainEqual(expect.arrayContaining(['kiri', 'crop', snap, '--rect']))
   expect(await picture(ui)).toContain('base64,QUZU1')
   await ui.unmount()
 })
@@ -195,10 +197,10 @@ test('差し替わった画像は前の版と見比べられ、拡大中なら�
   expect(snaps.map(s => s.match(/-(\d+)\.png$/)?.[1])).toEqual(['1', '2'])
   await drag(ui, 40, 15, 59, 29)
   await ui.press({ key: 'zoom' })
-  const crops = w.ran.filter(a => a[0] === 'sips' && a[1] === '-c')
-  expect(crops.map(a => [a.slice(1, 6).join(' '), a.at(-3)])).toEqual([
-    ['-c 345 260 --cropOffset 255', snaps[1]],
-    ['-c 345 260 --cropOffset 255', snaps[0]],
+  const crops = w.ran.filter(a => a[1] === 'crop' && a.includes('--rect'))
+  expect(crops.map(a => [a[4], a[2]])).toEqual([
+    ['370,255,629,599', snaps[1]],
+    ['370,255,629,599', snaps[0]],
   ])
   expect(await picture(ui)).toContain('base64,QUZU2')
   await ui.press({ key: 'compare' })
@@ -212,7 +214,7 @@ test('差し替わった画像は前の版と見比べられ、拡大中なら�
   expect(await picture(ui)).toContain('base64,QUZU3')
   expect(await ui.find({ type: 'Button', key: 'unzoom' })).toBeDefined()
   const later = w.ran.slice(at)
-  expect(later.filter(a => a[0] === 'sips' && a[1] === '-c').map(a => a.at(-3)?.match(/-(\d+)\.png$/)?.[1])).toEqual(['3', '2'])
+  expect(later.filter(a => a[1] === 'crop' && a.includes('--rect')).map(a => a[2]?.match(/-(\d+)\.png$/)?.[1])).toEqual(['3', '2'])
   expect(later).toContainEqual(['rm', '-f', snaps[0]])
   await ui.unmount()
 })
@@ -221,14 +223,14 @@ test('透過のある画像は、縮小も拡大も市松模様の上に重ね�
   const w = world(on)
   w.alpha = true
   await $.command.run({ command: 'kiri-review', args: 'a.png' } as never)
-  const previews = w.ran.filter(a => a[0] === 'osascript' && a.includes('/w/a.png'))
+  const previews = w.ran.filter(a => a[1] === 'crop' && a[2] === '/w/a.png')
   expect(previews.length).toBeGreaterThan(0)
-  expect(previews[0]?.at(-1)).toBe(CHECKER)
-  expect(w.ran.some(a => a[0] === 'qlmanage')).toBe(false)
+  expect(previews[0]).toContain('--checker')
+  expect(w.ran.some(a => a[0] === 'qlmanage' || a[0] === 'sips' || a[0] === 'osascript')).toBe(false)
   const ui = await $.ui.mount({ plugin: 'kiri-review', surface: 'desktop', ...PANE, props: PROPS as never })
   await drag(ui, 40, 15, 59, 29)
   await ui.press({ key: 'zoom' })
-  const zoomCrop = w.ran.find(a => a[0] === 'osascript' && a.some(x => x.endsWith('zoom-after.png')))
-  expect(zoomCrop?.slice(-9)).toEqual(['800', '600', '370', '255', '260', '345', '482', '640', CHECKER])
+  const zoomCrop = w.ran.find(a => a[1] === 'crop' && a.some(x => x.endsWith('zoom-after.jpg')))
+  expect(zoomCrop).toEqual(expect.arrayContaining(['--rect', '370,255,629,599', '--width', '482', '--height', '640', '--checker']))
   await ui.unmount()
 })

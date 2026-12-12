@@ -1,8 +1,10 @@
 pub mod batch;
 pub mod batch_compose;
 pub mod batch_state;
+pub mod compare;
 pub mod compose;
 pub mod convert;
+pub mod crop;
 pub mod cutout;
 pub mod info;
 pub mod lint;

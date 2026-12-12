@@ -9,7 +9,7 @@ const fail = (stderr: string) =>
 
 test('読み込みが重なっても、縮小画像と寸法が別の画像と混ざらない', async ($, on) => {
   const clock = mock.clock(on)
-  // qlmanage と sips が書く先を、本物のファイルのように持つ
+  // kiri crop が書く先を、本物のファイルのように持つ
   const files = new Map<string, File>([
     ['/w/a.png', { w: 800, h: 600, b64: 'QUFB' }],
     ['/w/b.png', { w: 600, h: 800, b64: 'QkJC' }],
@@ -23,40 +23,22 @@ test('読み込みが重なっても、縮小画像と寸法が別の画像と�
     return { value: { base64: f?.b64 ?? '' } } as never
   })
   on('process.run', async (_$, e) => {
-    const [cmd, ...args] = e.argv
-    if (cmd === 'mkdir') return ok()
-    if (cmd === 'rm') {
-      files.delete(args.at(-1) ?? '')
-      return ok()
+    const [cmd, sub, src = '', ...args] = e.argv
+    if (cmd !== 'kiri') return ok()
+    if (sub !== 'crop') return fail(`想定外: ${e.argv.join(' ')}`)
+    const f = files.get(src)
+    if (f === undefined) return fail(`${src} がありません`)
+    // 最初の画像の縮小を書くところで待たせ、その間に次の読み込みを走らせる
+    if (src === '/w/a.png' && !delayed) {
+      delayed = true
+      await clock.sleep(100)
     }
-    if (cmd === 'qlmanage') {
-      const src = args.at(-1) ?? ''
-      const dir = args[args.indexOf('-o') + 1]
-      const f = files.get(src)
-      if (f === undefined) return fail(`no ${src}`)
-      const s = Number(args[args.indexOf('-s') + 1]) / Math.max(f.w, f.h)
-      files.set(`${dir}/${src.split('/').at(-1)}.png`, { w: Math.round(f.w * s), h: Math.round(f.h * s), b64: f.b64 })
-      return ok()
-    }
-    if (cmd === 'sips' && args.includes('--out')) {
-      const thumb = args[args.indexOf('--out') - 1] ?? ''
-      const f = files.get(thumb)
-      if (f === undefined) return fail(`${thumb} がありません`)
-      files.set(args[args.indexOf('--out') + 1] ?? '', f)
-      return ok()
-    }
-    if (cmd === 'sips' && args[0] === '-g') {
-      const path = args.at(-1) ?? ''
-      // 最初の画像の、縮小画像の寸法を読むところで待たせ、その間に次の読み込みを走らせる
-      if (path.endsWith('.jpg') && !delayed) {
-        delayed = true
-        await clock.sleep(100)
-      }
-      const f = files.get(path)
-      if (f === undefined) return fail(`${path} がありません`)
-      return ok(`pixelWidth: ${f.w}\n  pixelHeight: ${f.h}`)
-    }
-    return fail(`想定外: ${e.argv.join(' ')}`)
+    const box = Number(args[args.indexOf('--width') + 1])
+    const k = Math.min(box / f.w, box / f.h)
+    const out = { w: Math.round(f.w * k), h: Math.round(f.h * k), b64: f.b64 }
+    const dest = args[args.indexOf('-o') + 1] ?? ''
+    files.set(dest, out)
+    return ok(JSON.stringify({ source: { width: f.w, height: f.h }, outputs: [{ path: dest, width: out.w, height: out.h }], crop: { source_has_alpha: false } }))
   })
   on('ui.open', () => ({ value: { isPlaced: true } }) as never)
 

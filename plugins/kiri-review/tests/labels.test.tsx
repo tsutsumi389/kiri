@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import { KINDS, LABELS_SCHEMA, kiriInfos, kiriPart, labelRecords, nextKind, promptFor, seenOf } from '../hooks/register'
+import { fakeKiri } from './fixtures/run'
 import { CANVAS_REPORT } from './fixtures/kiri'
 
 const PANE = { component: 'Pane', requestId: 'kiri-review' } as const
@@ -96,10 +97,10 @@ test('種類を選んでコメントし、行で付け直し、kiri の指摘か
     files.set(e.path, e.text)
     return { value: undefined } as never
   })
+  const kiri = fakeKiri(() => 'pixelWidth: 1000\n  pixelHeight: 1000')
   on('process.run', (_$, e) => {
     ran.push([...e.argv])
-    const p = e.argv.at(-1) ?? ''
-    return ok(p.startsWith('/w/') || p.includes('/versions/') ? 'pixelWidth: 1000\n  pixelHeight: 1000' : 'pixelWidth: 640\n  pixelHeight: 640')
+    return kiri(e.argv)
   })
   on('ui.open', () => ({ value: { isPlaced: true } }) as never)
   on('ui.toast', (_$, e) => {

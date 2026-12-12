@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import { MAX_IMAGES, droppedNotice, fitComments, mergeImages, needsAttention, prunePlan } from '../hooks/register'
+import { fakeKiri } from './fixtures/run'
 
 const PANE = { component: 'Pane', requestId: 'kiri-review' } as const
 const PROPS = { title: 'kiri review', isFocused: false, bodyColumns: 80 }
@@ -72,11 +73,11 @@ test('古い mtime の画像の写しも、写した時刻を付け直して片�
     return { value: [...listed, `${dir}/orphan.png`].map(p => ({ name: p.split('/').at(-1), kind: 'file', size: 10, mtimeMs: OLD, isLink: false })) } as never
   })
   on('fs.read', (_$, e) => ({ value: { base64: (e as { path: string }).path.endsWith('zoom-before.jpg') ? 'QkVG' : 'QUJD' } }) as never)
+  const kiri = fakeKiri(() => 'pixelWidth: 800\n  pixelHeight: 600')
   on('process.run', (_$, e) => {
     ran.push([...e.argv])
     if (e.argv[0] === 'cp') listed.push(e.argv.at(-1) ?? '')
-    const p = e.argv.at(-1) ?? ''
-    return ok(p.startsWith('/w/') || p.includes('/versions/') ? 'pixelWidth: 800\n  pixelHeight: 600' : 'pixelWidth: 640\n  pixelHeight: 480')
+    return kiri(e.argv)
   })
   on('ui.open', () => ({ value: { isPlaced: true } }) as never)
   on('ui.toast', () => ({ value: undefined }) as never)
@@ -114,11 +115,12 @@ test('写している間に書き換わったら、写したあとの mtime で�
   const ran: string[][] = []
   on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs: mtime, isLink: false, realPath: '/w/a.png' } }) as never)
   on('fs.read', () => ({ value: { base64: 'QUJD' } }) as never)
+  const kiri = fakeKiri(() => 'pixelWidth: 800\n  pixelHeight: 600')
   on('process.run', (_$, e) => {
     ran.push([...e.argv])
     // 最初に写している間に、kiri が書き換える
     if (e.argv[0] === 'cp') mtime = 2
-    return ok(e.argv.at(-1)?.startsWith('/w/') === true ? 'pixelWidth: 800\n  pixelHeight: 600' : 'pixelWidth: 640\n  pixelHeight: 480')
+    return kiri(e.argv)
   })
   on('ui.open', () => ({ value: { isPlaced: true } }) as never)
   await $.command.run({ command: 'kiri-review', args: 'a.png' } as never)
@@ -132,9 +134,10 @@ test('相対パスは、- で始まる名前でもオプションに読まれな
   on('session.cwd', () => ({ value: '/w' }) as never)
   on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs: 1, isLink: false } }) as never)
   on('fs.read', () => ({ value: { base64: 'QUJD' } }) as never)
+  const kiri = fakeKiri(() => 'pixelWidth: 800\n  pixelHeight: 600')
   on('process.run', (_$, e) => {
     ran.push([...e.argv])
-    return ok(e.argv.at(-1) === '/w/-x.png' ? 'pixelWidth: 800\n  pixelHeight: 600' : 'pixelWidth: 640\n  pixelHeight: 480')
+    return kiri(e.argv)
   })
   on('ui.open', () => ({ value: { isPlaced: true } }) as never)
   const r = await $.command.run({ command: 'kiri-review', args: '-x.png' } as never)
@@ -148,9 +151,9 @@ test('寸法が変わる差し替えでは、コメントの枠と再送の座�
   const sent: string[] = []
   on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs: mtime, isLink: false, realPath: '/w/a.png' } }) as never)
   on('fs.read', () => ({ value: { base64: 'QUJD' } }) as never)
+  const kiri = fakeKiri(() => size)
   on('process.run', (_$, e) => {
-    const p = e.argv.at(-1) ?? ''
-    return ok(p.startsWith('/w/') || p.includes('/versions/') ? size : 'pixelWidth: 640\n  pixelHeight: 480')
+    return kiri(e.argv)
   })
   on('ui.open', () => ({ value: { isPlaced: true } }) as never)
   on('ui.toast', () => ({ value: undefined }) as never)

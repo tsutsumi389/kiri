@@ -28,6 +28,10 @@ use crate::error::{Error, ErrorCode};
 pub const VALUE_CODES: &[(&str, ErrorCode)] = &[
     ("--angle", ErrorCode::InvalidAngle),
     ("--bbox", ErrorCode::InvalidBbox),
+    ("--rect", ErrorCode::InvalidBbox),
+    ("--source-rect", ErrorCode::InvalidBbox),
+    ("--content-rect", ErrorCode::InvalidBbox),
+    ("--region", ErrorCode::InvalidBbox),
     ("--fg-seed", ErrorCode::InvalidSeed),
     ("--fg-polygon", ErrorCode::InvalidPolygon),
     ("--bg-polygon", ErrorCode::InvalidPolygon),

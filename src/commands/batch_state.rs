@@ -33,6 +33,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
+use crate::commands::cutout::ProbeRecord;
 use crate::error::{Error, ErrorCode, Result};
 use crate::report::{BatchItemReport, OrderedJson};
 use crate::warning::{Warning, WarningCode};
@@ -62,6 +63,45 @@ pub struct Record {
     /// **無い記録も読める**——Phase 49 より前の記録は書式の版を上げずにそのまま使う
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compose: Option<OrderedJson>,
+    /// `set` のために測った見立て（[`Survey`]）。`set` の無い spec では無い。
+    /// **無い記録も読める**——Phase 51 より前の記録は、次の実行で測って書き足す
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub survey: Option<Survey>,
+    /// 色の基準として切り抜いたときの署名。基準の項目にだけある。
+    ///
+    /// **記録の指紋が一致したときにしか使わない**（飛ばした基準の代わりに使う）。
+    /// 指紋は入力・設定・基準の役まで含むので、一致すれば切り抜き直しても同じ
+    /// 署名になる
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_probe: Option<ProbeRecord>,
+}
+
+/// pass 1（`set` の目標と色の基準を決める段）で 1 項目について測ったもの。
+///
+/// **`key` は測りの材料の指紋である**（kiri の版・入力の中身・`defaults` を重ねた
+/// 設定）。出力先や `set` の目標は入れない——測りはそれらに依らないので、目標が
+/// 動いて項目をやり直すときも、測り直さずに済む。`key` が一致しなければ使わない。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Survey {
+    pub key: String,
+    /// 主体の `normalized_bbox`（`set.align` の占有率の材料）を、`f64` の
+    /// **ビット列**で持つ。
+    ///
+    /// 10 進で書くと、serde_json の既定の読み取り（`float_roundtrip` を入れていない）
+    /// は最後の 1 ビットを違えうる。占有率の中央値 T は全点の指紋に入るので、
+    /// 1 ビットでも動けばセット全体がやり直しになる
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<Measured<[u64; 4]>>,
+    /// 切り抜かずに測った色の見立て（`set.color_reference` の自動選択の材料）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colour: Option<Measured<ProbeRecord>>,
+}
+
+/// 測った結果。`value` が `null` なら「測ったが測れなかった」で、測っていない
+/// （欄ごと無い）とは別である。測れなかった項目も測り直さない
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Measured<T> {
+    pub value: Option<T>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -156,6 +196,8 @@ pub struct State {
     file: Mutex<Option<File>>,
     /// 書き足しに失敗したときの理由。1 度失敗したら以降は書かない
     failure: Mutex<Option<String>>,
+    /// この実行で `amend` が書き足した記録（前回の記録に重ねたもの）
+    amended: Mutex<HashMap<String, Record>>,
 }
 
 impl State {
@@ -184,6 +226,7 @@ impl State {
             previous,
             file: Mutex::new(file),
             failure: Mutex::new(None),
+            amended: Mutex::new(HashMap::new()),
         })
     }
 
@@ -212,16 +255,64 @@ impl State {
         intact.then_some(record)
     }
 
+    /// 前回この出力先について測った見立て。`key` が一致するときだけ返す。
+    ///
+    /// 指紋の一致も、ファイルが残っていることも問わない。測りは入力と設定だけで
+    /// 決まるので、出力を消された項目や `set` の目標が動いた項目でも使える。
+    pub fn survey(&self, output: &str, key: u64) -> Option<&Survey> {
+        self.previous
+            .get(output)?
+            .survey
+            .as_ref()
+            .filter(|s| s.key == spell(key))
+    }
+
+    /// 飛ばした基準の、前回の署名。**`unchanged` が記録を返した項目にだけ使う。**
+    pub fn reference_probe(&self, output: &str) -> Option<&ProbeRecord> {
+        self.previous.get(output)?.reference_probe.as_ref()
+    }
+
+    /// 飛ばした項目の記録へ、見立てと基準の署名を書き足す（前回の記録に無かった
+    /// とき）。結果はそのまま写す。**次の実行で測り直さずに済ませるためで、**
+    /// Phase 51 より前の記録を引き継いだ項目がこれを通る
+    pub fn amend(&self, output: &str, survey: Option<Survey>, reference: Option<ProbeRecord>) {
+        // 同じ実行の中で 2 度足すこと（見立てと基準の署名）がある。2 度目は
+        // 1 度目に書いた行に重ねる——前回の記録に重ねると、1 度目の分が後の行に消される
+        let mut amended = lock(&self.amended);
+        let Some(current) = amended
+            .get(output)
+            .or_else(|| self.previous.get(output))
+            .cloned()
+        else {
+            return;
+        };
+        let survey = survey.or_else(|| current.survey.clone());
+        let reference = reference.or_else(|| current.reference_probe.clone());
+        if survey == current.survey && reference == current.reference_probe {
+            return;
+        }
+        let mut record = current;
+        record.survey = survey;
+        record.reference_probe = reference;
+        self.append(&record);
+        amended.insert(output.to_string(), record);
+    }
+
     /// 書き終えた項目を 1 行足す。失敗した項目と `--dry-run` では何もしない。
-    pub fn record(&self, fingerprint: u64, item: &BatchItemReport) {
+    ///
+    /// `survey` はこの項目について測った見立て、`reference` は基準として切り抜いた
+    /// ときの署名（どちらも無ければ `None`）。
+    pub fn record(
+        &self,
+        fingerprint: u64,
+        item: &BatchItemReport,
+        survey: Option<Survey>,
+        reference: Option<ProbeRecord>,
+    ) {
         if item.status == "error" {
             return;
         }
         let Some(result) = item.result.as_ref() else {
-            return;
-        };
-        let mut file = lock(&self.file);
-        let Some(handle) = file.as_mut() else {
             return;
         };
         let record = Record {
@@ -237,8 +328,18 @@ impl State {
                 .collect(),
             result: result.to_json(),
             compose: item.compose.as_ref().map(|c| c.to_json()),
+            survey,
+            reference_probe: reference,
         };
-        let written = serde_json::to_string(&record)
+        self.append(&record);
+    }
+
+    fn append(&self, record: &Record) {
+        let mut file = lock(&self.file);
+        let Some(handle) = file.as_mut() else {
+            return;
+        };
+        let written = serde_json::to_string(record)
             .map_err(|e| e.to_string())
             .and_then(|mut line| {
                 line.push('\n');

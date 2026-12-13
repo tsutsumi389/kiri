@@ -42,7 +42,29 @@ pub struct ColourProbe {
     background: Option<[u8; 3]>,
 }
 
+/// 見立てを記録（`kiri batch --state`）へ書く形。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProbeRecord {
+    signature: match_color::SignatureRecord,
+    background: Option<[u8; 3]>,
+}
+
 impl ColourProbe {
+    pub fn to_record(&self) -> ProbeRecord {
+        ProbeRecord {
+            signature: self.signature.to_record(),
+            background: self.background,
+        }
+    }
+
+    /// 記録から戻す。壊れた記録なら `None`（呼び出し側は測り直す）
+    pub fn from_record(record: &ProbeRecord) -> Option<ColourProbe> {
+        Some(ColourProbe {
+            signature: match_color::Signature::from_record(&record.signature)?,
+            background: record.background,
+        })
+    }
+
     pub fn signature(&self) -> &match_color::Signature {
         &self.signature
     }

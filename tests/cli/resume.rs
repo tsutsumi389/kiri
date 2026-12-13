@@ -318,3 +318,232 @@ fn skipped_items_are_listed_in_the_manifest() {
         String::from_utf8(second).unwrap()
     );
 }
+
+/// 記録の行を読み、`f` で書き換えて書き戻す（見出しの 1 行はそのまま）。
+fn rewrite_records(state: &Path, f: impl Fn(&mut Value)) {
+    let text = std::fs::read_to_string(state).unwrap();
+    let mut lines = text.lines();
+    let mut out = format!("{}\n", lines.next().unwrap());
+    for line in lines.filter(|l| !l.trim().is_empty()) {
+        let mut record: Value = serde_json::from_str(line).unwrap();
+        f(&mut record);
+        out.push_str(&serde_json::to_string(&record).unwrap());
+        out.push('\n');
+    }
+    std::fs::write(state, out).unwrap();
+}
+
+/// 出力先ごとの最後の記録（後の行が勝つ）。
+fn records(state: &Path) -> std::collections::HashMap<String, Value> {
+    std::fs::read_to_string(state)
+        .unwrap()
+        .lines()
+        .skip(1)
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .map(|r| (r["output"].as_str().unwrap().to_string(), r))
+        .collect()
+}
+
+fn bits(bbox: [f64; 4]) -> Value {
+    serde_json::json!(bbox.map(f64::to_bits))
+}
+
+/// **中央値で決める `set` の目標は、記録の見立てから決め直す。** 前回と同じ入力の
+/// 項目は画像を読まない。それを見るために記録の矩形を書き換えると、目標 T が
+/// 書き換えた値から出る。入力を差し替えた項目だけは測り直す。
+#[test]
+fn the_median_target_is_decided_from_the_recorded_surveys() {
+    let dir = fixture_dir();
+    batch_fixture(dir.path(), 3);
+    let spec = write_spec(
+        dir.path(),
+        &SPEC.replacen('{', r#"{"set":{"align":"bbox"},"#, 1),
+    );
+    let state = dir.path().join("run.state");
+    let (code, first) = run_with_state(&spec, &state, &[]);
+    assert_eq!(code, Some(0), "{first}");
+    assert_eq!(first["set"]["source"], "median", "{first}");
+    for (output, r) in records(&state) {
+        assert!(r["survey"]["subject"]["value"].is_array(), "{output}: {r}");
+    }
+
+    // 何も変えずに流し直すと、同じ T で全点を飛ばす（T がビット単位で一致するので
+    // 指紋も一致する）
+    let (_, second) = run_with_state(&spec, &state, &[]);
+    assert_eq!(second["skipped"], 3, "{second}");
+    assert_eq!(second["set"]["fill_ratio"], first["set"]["fill_ratio"]);
+
+    // 記録の矩形を「占有率 0.5」に書き換える。画像を読んでいれば元の T に戻る
+    let half = bits([0.25, 0.25, 0.75, 0.75]);
+    rewrite_records(&state, |r| r["survey"]["subject"]["value"] = half.clone());
+    let (code, third) = run_with_state(&spec, &state, &[]);
+    assert_eq!(code, Some(0), "{third}");
+    assert_eq!(
+        third["set"]["fill_ratio"], 0.5,
+        "記録の見立てを使っていない: {third}"
+    );
+    // T が動いたので全点をやり直す（見立ては測り直さない）
+    assert_eq!(third["skipped"], 0, "{third}");
+
+    // 入力を差し替えた項目だけ測り直す。残り 2 点は書き換えた値のまま
+    let img = product_image(&ProductSpec {
+        width: 200,
+        height: 150,
+        ..Default::default()
+    });
+    write_png(dir.path(), "p0.png", &img);
+    let (code, fourth) = run_with_state(&spec, &state, &[]);
+    assert_eq!(code, Some(0), "{fourth}");
+    assert_eq!(fourth["set"]["fill_ratio"], 0.5, "{fourth}");
+    let now = records(&state);
+    let output = |name: &str| dir.path().join(name).display().to_string();
+    assert_ne!(
+        now[&output("out/a.png")]["survey"]["subject"]["value"],
+        half
+    );
+    assert_eq!(
+        now[&output("out/b.png")]["survey"]["subject"]["value"],
+        half
+    );
+    assert_eq!(
+        now[&output("out/c.png")]["survey"]["subject"]["value"],
+        half
+    );
+}
+
+/// **色の基準の自動選択も、記録の見立てから選び直す。** 記録の見立てを全部
+/// 「測れなかった」に書き換えると、画像を読まずに選ぶので先頭へ落ちる。
+#[test]
+fn the_automatic_colour_reference_is_picked_from_the_recorded_surveys() {
+    let dir = fixture_dir();
+    batch_fixture(dir.path(), 3);
+    let spec = write_spec(
+        dir.path(),
+        &SPEC.replacen('{', r#"{"set":{"match_color":"apply"},"#, 1),
+    );
+    let state = dir.path().join("run.state");
+    let (code, first) = run_with_state(&spec, &state, &[]);
+    assert_eq!(code, Some(0), "{first}");
+    assert_eq!(
+        first["set"]["match_color"]["reference_source"], "auto",
+        "{first}"
+    );
+    let reference = first["set"]["match_color"]["reference"].clone();
+    let kept = records(&state);
+    for (output, r) in &kept {
+        assert!(r["survey"]["colour"]["value"].is_object(), "{output}: {r}");
+    }
+    // 基準の項目には、切り抜いたときの署名も残る
+    let with_probe = kept
+        .values()
+        .filter(|r| r.get("reference_probe").is_some())
+        .count();
+    assert_eq!(with_probe, 1, "{kept:?}");
+
+    let (_, second) = run_with_state(&spec, &state, &[]);
+    assert_eq!(second["skipped"], 3, "{second}");
+    assert_eq!(second["set"]["match_color"]["reference"], reference);
+
+    rewrite_records(&state, |r| r["survey"]["colour"]["value"] = Value::Null);
+    let (code, third) = run_with_state(&spec, &state, &[]);
+    assert_eq!(code, Some(0), "{third}");
+    assert_eq!(
+        third["set"]["match_color"]["reference_source"], "first",
+        "記録の見立てを使っていない: {third}"
+    );
+}
+
+/// **飛ばした基準の署名は記録から戻す。** 基準でない 1 点を差し替えた実行で、
+/// 基準を切り抜き直さずに寄せる。記録の署名を壊すと切り抜き直して寄せる
+/// （どちらでも結果は同じ）。
+#[test]
+fn a_skipped_reference_lends_its_recorded_signature() {
+    let dir = fixture_dir();
+    batch_fixture(dir.path(), 3);
+    let spec = write_spec(
+        dir.path(),
+        &SPEC.replacen(
+            '{',
+            r#"{"set":{"match_color":"apply","color_reference":"p0.png"},"#,
+            1,
+        ),
+    );
+    let state = dir.path().join("run.state");
+    let (code, first) = run_with_state(&spec, &state, &[]);
+    assert_eq!(code, Some(0), "{first}");
+
+    let img = product_image(&ProductSpec {
+        width: 150,
+        height: 140,
+        product: [180, 75, 60],
+        ..Default::default()
+    });
+    write_png(dir.path(), "p1.png", &img);
+    let (code, from_record) = run_with_state(&spec, &state, &[]);
+    assert_eq!(code, Some(0), "{from_record}");
+    assert_eq!(skipped_flags(&from_record), [true, false, true]);
+
+    // 同じ差し替えを、署名の無い記録から流す（切り抜き直して測る）
+    write_png(
+        dir.path(),
+        "p1.png",
+        &product_image(&ProductSpec {
+            product: [40, 90, 170],
+            ..Default::default()
+        }),
+    );
+    run_with_state(&spec, &state, &[]);
+    rewrite_records(&state, |r| {
+        r.as_object_mut().unwrap().remove("reference_probe");
+    });
+    write_png(dir.path(), "p1.png", &img);
+    let (code, recut) = run_with_state(&spec, &state, &[]);
+    assert_eq!(code, Some(0), "{recut}");
+    assert_eq!(skipped_flags(&recut), [true, false, true]);
+    assert_eq!(
+        from_record["results"][1]["result"]["match_color"],
+        recut["results"][1]["result"]["match_color"],
+        "記録の署名と切り抜き直した署名で寄せ方が違う"
+    );
+    // 切り抜き直した署名は書き足され、次の実行から使える
+    let with_probe = records(&state)
+        .values()
+        .filter(|r| r.get("reference_probe").is_some())
+        .count();
+    assert_eq!(with_probe, 1);
+}
+
+/// Phase 51 より前の記録（見立ての無い行）も読み、飛ばした項目に見立てを書き足す。
+#[test]
+fn an_older_state_without_surveys_is_amended() {
+    let dir = fixture_dir();
+    batch_fixture(dir.path(), 3);
+    let spec = write_spec(
+        dir.path(),
+        &SPEC.replacen('{', r#"{"set":{"align":"bbox"},"#, 1),
+    );
+    let state = dir.path().join("run.state");
+    let (code, _) = run_with_state(&spec, &state, &[]);
+    assert_eq!(code, Some(0));
+    rewrite_records(&state, |r| {
+        r.as_object_mut().unwrap().remove("survey");
+    });
+    let (_, v) = run_with_state(&spec, &state, &[]);
+    assert_eq!(v["skipped"], 3, "{v}");
+    for (output, r) in records(&state) {
+        assert!(r["survey"]["subject"]["value"].is_array(), "{output}: {r}");
+    }
+}
+
+/// `set` の無い spec の記録には見立てを書かない（記録を太らせない）。
+#[test]
+fn a_spec_without_set_records_no_survey() {
+    let dir = fixture_dir();
+    batch_fixture(dir.path(), 3);
+    let spec = write_spec(dir.path(), SPEC);
+    let state = dir.path().join("run.state");
+    run_with_state(&spec, &state, &[]);
+    for (output, r) in records(&state) {
+        assert!(r.get("survey").is_none(), "{output}: {r}");
+    }
+}

@@ -281,6 +281,57 @@ pub fn measure_gained(image: &RgbaImage, curve: impl Into<Curve>) -> Option<Sign
     measure_mapped(image, |p| table.map(p))
 }
 
+/// 署名を記録（`kiri batch --state`）へ書く形。
+///
+/// **標本のある明るさの符号だけを並べる。** 256 段のうち商品が埋めるのは一部で、
+/// 空の段まで書くと記録が項目ごとに太る。和は `u64` のまま書く（JSON の数として
+/// 欠けずに往復する。`f64` へ落とすと 2^53 を超える和が丸まり、読み戻した署名が
+/// 測り直した署名と 1 ビット違いうる）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SignatureRecord {
+    /// `[符号, 画素数, R の和, G の和, B の和]`
+    levels: Vec<[u64; 5]>,
+    samples: u64,
+    clipped_high: u64,
+    clipped_low: u64,
+}
+
+impl Signature {
+    pub fn to_record(&self) -> SignatureRecord {
+        SignatureRecord {
+            levels: self
+                .levels
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| l.count > 0)
+                .map(|(i, l)| [i as u64, l.count, l.sum[0], l.sum[1], l.sum[2]])
+                .collect(),
+            samples: self.samples,
+            clipped_high: self.clipped_high,
+            clipped_low: self.clipped_low,
+        }
+    }
+
+    /// 記録から署名を戻す。**符号が 256 段の外なら `None`**（壊れた記録は
+    /// 使わずに測り直す）。
+    pub fn from_record(record: &SignatureRecord) -> Option<Signature> {
+        let mut levels = Box::new([Level::default(); 256]);
+        for &[key, count, r, g, b] in &record.levels {
+            let slot = levels.get_mut(usize::try_from(key).ok()?)?;
+            *slot = Level {
+                count,
+                sum: [r, g, b],
+            };
+        }
+        Some(Signature {
+            levels,
+            samples: record.samples,
+            clipped_high: record.clipped_high,
+            clipped_low: record.clipped_low,
+        })
+    }
+}
+
 fn measure_mapped(image: &RgbaImage, map: impl Fn([u8; 3]) -> [u8; 3]) -> Option<Signature> {
     let lin = &*LINEAR_16;
     let mut levels = Box::new([Level::default(); 256]);
@@ -1025,6 +1076,22 @@ pub fn shift(before: &RgbaImage, after: &RgbaImage) -> Option<Shift> {
 mod tests {
     use super::*;
     use image::Rgba;
+
+    /// 記録へ書いた署名は、読み戻すと 1 ビットも違わない（JSON を通しても）。
+    #[test]
+    fn a_signature_survives_the_state_record() {
+        let signature = measure(&product([0.6, 0.3, 0.2], [1.0, 1.0, 1.0])).unwrap();
+        let record = signature.to_record();
+        // 空の段は書かない
+        assert!(record.levels.len() < 256);
+        let text = serde_json::to_string(&record).unwrap();
+        let back: SignatureRecord = serde_json::from_str(&text).unwrap();
+        assert_eq!(Signature::from_record(&back), Some(signature));
+        // 256 段の外の符号は壊れた記録として断る
+        let mut broken = back.clone();
+        broken.levels.push([256, 1, 1, 1, 1]);
+        assert_eq!(Signature::from_record(&broken), None);
+    }
 
     /// 模様のある商品（明るさの違う縞と、無彩色の印字）を透明な地に置く。
     fn product(colour: [f32; 3], gain: [f32; 3]) -> RgbaImage {

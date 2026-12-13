@@ -72,6 +72,9 @@ warning_catalog! {
     SubjectTouchesEdge = "SUBJECT_TOUCHES_EDGE"
         => "前景が画像の外周に接している（商品の見切れ）",
         remedy: Some("商品が本当に見切れているなら撮り直す。見切れていないのに出るなら、--bbox で商品を囲うか、外周に残った背景を --bg-polygon で指す"),
+    MultipleSubjects = "MULTIPLE_SUBJECTS"
+        => "商品と呼べる大きさの塊が 2 つ以上写っている。どれを残すかは kiri には決められない",
+        remedy: Some("subject.candidates から残すものを選び、その normalized_bbox を --bbox <値> --normalized へ渡す（1 つだけ切り抜ける）。全部を 1 枚に残すなら --bbox を付けずに切り抜く。候補ごとに別の画像へ分けるなら、候補ごとに cutout を回す"),
     NotSeparable = "NOT_SEPARABLE"
         => "主体と背景の色差が背景自身のばらつきを下回る。調整では改善しない",
         remedy: Some("数値の調整では直らない。--trimap か --fg-polygon / --bg-polygon でどこが商品かを渡すか、--segment isnet を試す。それでも駄目なら撮り直す"),

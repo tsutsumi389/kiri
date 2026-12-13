@@ -474,6 +474,7 @@ JPEG で潰れていることは、どれほどきれいに切れても成果物
 | `LOW_UNIFORMITY` | 背景の均一度が低い（単色背景ではない） |
 | `BBOX_RECOMMENDED` | 背景が不均一で背景側が前景として残っている。bbox で解ける |
 | `SUBJECT_TOUCHES_EDGE` | 前景が画像の外周に接している（商品の見切れ） |
+| `MULTIPLE_SUBJECTS` | 商品と呼べる大きさの塊が 2 つ以上写っている。どれを残すかは kiri には決められない（`info` だけが出す） |
 | `NOT_SEPARABLE` | 主体と背景の色差が背景自身のばらつきを下回る。調整では改善しない |
 | `FOREGROUND_TOO_SMALL` | 前景比率が小さすぎる。商品が消えている可能性がある |
 | `FOREGROUND_TOO_LARGE` | 前景比率が大きすぎる。背景が残っている可能性がある |

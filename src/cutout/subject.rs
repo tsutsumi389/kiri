@@ -258,6 +258,25 @@ pub const TILT_SHAPE_MIN_FILL: f64 = 0.85;
 /// 場に対して測る案を採らなかった理由は `cutout::analyse_background` にある。
 pub const MAX_LEFTOVER_RATIO: f64 = 0.15;
 
+/// 主体の候補（`SubjectHint::candidates`）に載せる塊の、画像に占める面積の下限。
+///
+/// **候補は「どれを商品とみなすか」を利用者が選ぶための一覧である。** 主体の
+/// 判定（`MIN_AREA_RATIO` の 5%）より 1 桁低く置くのは、小さな付属品や
+/// 2 つ目の商品を、判定に届かなくても選べるように見せるためである。1% は
+/// 1000x1000 なら 100x100 相当で、測る縮小版（長辺 250px）では 625 画素ある。
+/// それより小さい塊は、縮小で輪郭が数画素しか残らず矩形が信用できない。
+///
+/// 背景の粗さは候補に入らない。散った雑音は 1 つずつが小さいので
+/// （実写のキーボードでは最大の塊ですら 0.4%）、この下限で落ちる。
+pub const MIN_CANDIDATE_AREA_RATIO: f64 = 0.01;
+
+/// 候補を返す数の上限。面積の大きい順に切る。
+///
+/// EC の 1 枚に意味のある商品が 8 つを超えることはまず無く、超えるなら
+/// 一覧から選ぶ使い方そのものが成り立たない（集合写真は kiri の対象の外）。
+/// JSON を際限なく太らせないための蓋である。
+pub const MAX_CANDIDATES: usize = 8;
+
 /// 主体候補をどれだけ信用してよいか。
 ///
 /// 2 段しか置かないのは、この値の用途が「実行可能な助言を出してよいか」の
@@ -290,6 +309,26 @@ pub enum LowReason {
     NotOneBlob,
     /// 矩形の外にも背景でないものが大きく残っている＝主体を取りこぼしている
     LeftoverOutside,
+}
+
+/// 主体の候補 1 つ。「背景色から遠い画素」の連結した塊のうち、
+/// `MIN_CANDIDATE_AREA_RATIO` 以上のもの。
+///
+/// **判定（`confidence`）は持たない。** 候補は「ここに何かがある」を言うだけで、
+/// それが商品かどうか、どれを残すかは利用者が決める（bbox を自動で適用しないのと
+/// 同じ理由。モジュールの doc）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubjectCandidate {
+    /// 原寸座標での外接矩形 [x1, y1, x2, y2]。主体と同じく 1% 広げてある
+    pub bbox: [u32; 4],
+    /// 0.0-1.0 の正規化座標。`--bbox --normalized` にそのまま渡せる
+    pub normalized_bbox: [f64; 4],
+    /// この塊が画像に占める割合
+    pub area_ratio: f64,
+    /// この塊の平均色と背景色の色差(ΔE)
+    pub delta_e: f64,
+    /// この塊が画像の外周に接しているか（広げる前の塊で判じる）
+    pub touches_edge: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -361,9 +400,45 @@ pub struct SubjectHint {
     /// 推定範囲を決める値で、主体の較正のための値ではない。**
     pub border: u32,
     pub confidence: Confidence,
+    /// 主体の候補。面積の大きい順で、最大 `MAX_CANDIDATES` 個。
+    ///
+    /// **先頭は主体そのもの**（`bbox` と同じ矩形）である。ただし主体の塊が
+    /// `MIN_CANDIDATE_AREA_RATIO` に届かなければ空になる。主体と同じ
+    /// 「背景色から遠い画素」の集合から取るので、主体の閾値を越えられない物
+    /// （外周を汚染して閾値を吊り上げた大きな物体）は候補にも現れない
+    pub candidates: Vec<SubjectCandidate>,
 }
 
 impl SubjectHint {
+    /// 商品と呼べる大きさの塊が 2 つ以上写っていれば、それらを返す。
+    ///
+    /// **主体の判定と同じしきい値を、塊ごとに当てる。** 各候補が
+    /// `MIN_AREA_RATIO` 以上で、それらを合わせると閾値を越えた画素の
+    /// `MIN_CAPTURE_RATIO` 以上を占めること。1 つ目の条件が小道具や影の帯を、
+    /// 2 つ目が背景の粗さ（塊が散っている）を落とす。どちらも主体の
+    /// `confidence` が使う値そのもので、新しいしきい値は足していない。
+    ///
+    /// 「商品が 2 つ」の構図は、主体を 1 つに絞る問いでは `capture_ratio`
+    /// 0.5 で Low になる。Low は「この矩形を勧めない」であって「商品が無い」
+    /// ではない——どれを残すかを利用者が選べるように、ここで別に言う。
+    pub fn multiple_subjects(&self) -> Option<Vec<&SubjectCandidate>> {
+        if self.capture_ratio <= 0.0 {
+            return None;
+        }
+        let big: Vec<&SubjectCandidate> = self
+            .candidates
+            .iter()
+            .filter(|c| c.area_ratio >= MIN_AREA_RATIO)
+            .collect();
+        if big.len() < 2 {
+            return None;
+        }
+        // 閾値を越えた画素の総量は、最大の塊とその捕捉率から戻せる
+        let far_ratio = self.area_ratio / self.capture_ratio;
+        let captured: f64 = big.iter().map(|c| c.area_ratio).sum::<f64>() / far_ratio;
+        (captured >= MIN_CAPTURE_RATIO).then_some(big)
+    }
+
     /// `confidence` が Low なら、その理由を返す。High なら `None`。
     ///
     /// 判定式と同じ順に見る。複数当てはまるときは最初のものを返す——
@@ -558,7 +633,8 @@ fn hint_from(
 ) -> Option<SubjectHint> {
     let (full_w, full_h) = full;
     let (w, h) = (small.width(), small.height());
-    let largest = largest_component(small, far, w, h)?;
+    let components = components(small, far, w, h);
+    let largest = pick_largest(&components)?;
 
     let area_ratio = largest.area as f64 / (w as f64 * h as f64);
     let capture_ratio = largest.area as f64 / far_count as f64;
@@ -606,7 +682,10 @@ fn hint_from(
     // 余地を作ったうえで走査を二重に払うことになる
     let tilt = level_tilt(&row_extremes(far, w, h, largest.seed));
 
+    let candidates = candidates_from(&components, small, background, (full_w, full_h));
+
     Some(SubjectHint {
+        candidates,
         bbox: to_pixels(normalized, full_w, full_h),
         normalized_bbox: normalized,
         area_ratio,
@@ -690,7 +769,8 @@ pub(crate) fn downscale(image: &RgbaImage) -> Option<RgbaImage> {
     apply(image, &plan).ok()
 }
 
-/// 最大連結成分の面積・外接矩形・色の総和。
+/// 連結成分の面積・外接矩形・色の総和。
+#[derive(Clone)]
 struct Component {
     area: usize,
     x1: u32,
@@ -703,7 +783,7 @@ struct Component {
     seed: (u32, u32),
 }
 
-/// `far` の 4-連結成分のうち最大のものを返す。
+/// `far` の 4-連結成分を走査の順にすべて返す。
 ///
 /// `morphology::remove_specks` の走査を流用しないのは、あちらが
 /// 「面積の下限に満たない成分を消した `Mask`」しか返さず、成分の同一性
@@ -714,11 +794,11 @@ struct Component {
 /// 4-連結にするのは仕様どおり。8-連結にすると、斜めに 1px ずつ触れ合う
 /// 背景の粗さが 1 つの巨大な成分として繋がり、`capture_ratio` が
 /// 「まとまっているか」を語らなくなる。
-fn largest_component(image: &RgbaImage, far: &[bool], w: u32, h: u32) -> Option<Component> {
+fn components(image: &RgbaImage, far: &[bool], w: u32, h: u32) -> Vec<Component> {
     let stride = w as usize;
     let mut visited = vec![false; far.len()];
     let mut stack: Vec<(u32, u32)> = Vec::new();
-    let mut best: Option<Component> = None;
+    let mut found: Vec<Component> = Vec::new();
 
     for y in 0..h {
         for x in 0..w {
@@ -758,12 +838,68 @@ fn largest_component(image: &RgbaImage, far: &[bool], w: u32, h: u32) -> Option<
                     stack.push((nx, ny));
                 }
             }
-            if best.as_ref().is_none_or(|b| comp.area > b.area) {
-                best = Some(comp);
-            }
+            found.push(comp);
+        }
+    }
+    found
+}
+
+/// 成分のうち最大のもの。面積が並べば走査で先に触れたほう。
+fn pick_largest(components: &[Component]) -> Option<&Component> {
+    let mut best: Option<&Component> = None;
+    for comp in components {
+        if best.is_none_or(|b| comp.area > b.area) {
+            best = Some(comp);
         }
     }
     best
+}
+
+/// `far` の 4-連結成分のうち最大のもの。
+fn largest_component(image: &RgbaImage, far: &[bool], w: u32, h: u32) -> Option<Component> {
+    let found = components(image, far, w, h);
+    pick_largest(&found).cloned()
+}
+
+/// 成分から候補の一覧を組む。面積の大きい順、並べば走査の順。
+///
+/// **安定な並べ替えなので、先頭は `pick_largest` と同じ成分になる。** 主体と
+/// 候補の先頭が別の塊を指すことは無い。
+fn candidates_from(
+    components: &[Component],
+    small: &RgbaImage,
+    background: &BackgroundEstimate,
+    full: (u32, u32),
+) -> Vec<SubjectCandidate> {
+    let (w, h) = (small.width(), small.height());
+    let total = w as f64 * h as f64;
+    let mut big: Vec<&Component> = components
+        .iter()
+        .filter(|c| c.area as f64 / total >= MIN_CANDIDATE_AREA_RATIO)
+        .collect();
+    big.sort_by_key(|c| std::cmp::Reverse(c.area));
+    big.truncate(MAX_CANDIDATES);
+    big.into_iter()
+        .map(|c| {
+            let normalized = expand(
+                [
+                    c.x1 as f64 / w as f64,
+                    c.y1 as f64 / h as f64,
+                    (c.x2 + 1) as f64 / w as f64,
+                    (c.y2 + 1) as f64 / h as f64,
+                ],
+                BBOX_MARGIN,
+            );
+            let mean = c.sum.map(|s| (s / c.area as u64) as u8);
+            SubjectCandidate {
+                bbox: to_pixels(normalized, full.0, full.1),
+                normalized_bbox: normalized,
+                area_ratio: c.area as f64 / total,
+                delta_e: delta_e_rgb(mean, background.rgb),
+                touches_edge: c.x1 == 0 || c.y1 == 0 || c.x2 + 1 == w || c.y2 + 1 == h,
+            }
+        })
+        .collect()
 }
 
 /// 成分の行ごとの左端・右端。`None` の行はその成分の画素が無い。
@@ -1115,6 +1251,127 @@ mod tests {
     ///
     /// ここで最大の塊を無理に返すと、エージェントは存在しない商品の座標を
     /// 受け取ることになる。
+    /// 白地に同じ大きさの商品を左右に 2 つ。800px で縮小の経路を踏む
+    fn two_products() -> RgbaImage {
+        let mut img = scene(
+            (800, 800),
+            [250, 250, 248],
+            [40, 40, 44],
+            (64, 280, 303, 519),
+        );
+        for y in 280..=519 {
+            for x in 496..=735 {
+                img.put_pixel(x, y, Rgba([40, 40, 44, 255]));
+            }
+        }
+        img
+    }
+
+    #[test]
+    fn two_products_are_both_listed_as_candidates() {
+        let s = detect(&two_products()).unwrap();
+        // 主体を 1 つに絞る問いでは Low のまま（判定は動かさない）
+        assert_eq!(s.confidence, Confidence::Low);
+        assert_eq!(s.low_reason(), Some(LowReason::NotOneBlob));
+        assert_eq!(s.candidates.len(), 2, "{:?}", s.candidates);
+        // 先頭は主体そのもの
+        assert_eq!(s.candidates[0].bbox, s.bbox);
+        assert_eq!(s.candidates[0].normalized_bbox, s.normalized_bbox);
+        // 左と右を 1 つずつ指す
+        let mut xs: Vec<f64> = s.candidates.iter().map(|c| c.normalized_bbox[0]).collect();
+        xs.sort_by(f64::total_cmp);
+        assert!(xs[0] < 0.1 && xs[1] > 0.6, "{xs:?}");
+        for c in &s.candidates {
+            assert!(c.area_ratio > 0.08 && c.area_ratio < 0.1, "{c:?}");
+            assert!(!c.touches_edge);
+        }
+        assert_eq!(s.multiple_subjects().map(|v| v.len()), Some(2));
+    }
+
+    #[test]
+    fn a_single_product_has_one_candidate_and_is_not_multiple() {
+        let img = scene(
+            (800, 800),
+            [250, 250, 248],
+            [40, 40, 44],
+            (248, 248, 551, 551),
+        );
+        let s = detect(&img).unwrap();
+        assert_eq!(s.confidence, Confidence::High);
+        assert_eq!(s.candidates.len(), 1);
+        assert_eq!(s.candidates[0].bbox, s.bbox);
+        assert!(s.multiple_subjects().is_none());
+    }
+
+    /// 小道具（画像の 1.5%）は候補には載るが、商品の数には入らない
+    #[test]
+    fn a_small_prop_is_a_candidate_but_not_a_second_product() {
+        let mut img = scene(
+            (800, 800),
+            [250, 250, 248],
+            [40, 40, 44],
+            (248, 248, 551, 551),
+        );
+        for y in 160..360 {
+            for x in 0..48 {
+                img.put_pixel(x, y, Rgba([120, 116, 110, 255]));
+            }
+        }
+        let s = detect(&img).unwrap();
+        assert_eq!(s.confidence, Confidence::High);
+        assert_eq!(s.candidates.len(), 2, "{:?}", s.candidates);
+        assert!(s.candidates[1].touches_edge);
+        assert!(s.candidates[1].area_ratio < MIN_AREA_RATIO);
+        assert!(s.multiple_subjects().is_none());
+    }
+
+    /// 散った雑音は 1 つも候補にならない
+    #[test]
+    fn scattered_noise_yields_no_candidates() {
+        let mut img = RgbaImage::from_pixel(800, 800, Rgba([250, 250, 248, 255]));
+        for gy in 0..40 {
+            for gx in 0..40 {
+                let (x0, y0) = (gx * 20 + 4, gy * 20 + 4);
+                for y in y0..y0 + 8 {
+                    for x in x0..x0 + 8 {
+                        img.put_pixel(x, y, Rgba([40, 40, 44, 255]));
+                    }
+                }
+            }
+        }
+        let s = detect(&img).unwrap();
+        assert!(s.candidates.is_empty(), "{:?}", s.candidates);
+        assert!(s.multiple_subjects().is_none());
+    }
+
+    /// 候補は上限で切る。面積の大きい順に並ぶ
+    #[test]
+    fn candidates_are_capped_and_sorted_by_area() {
+        let mut img = RgbaImage::from_pixel(800, 800, Rgba([250, 250, 248, 255]));
+        // 3x4 = 12 個の四角。大きさを少しずつ変える
+        let mut k = 0u32;
+        for gy in 0..3u32 {
+            for gx in 0..4u32 {
+                let side = 90 + k * 4;
+                let (x0, y0) = (gx * 200 + 20, gy * 260 + 20);
+                for y in y0..y0 + side {
+                    for x in x0..x0 + side {
+                        img.put_pixel(x, y, Rgba([40, 40, 44, 255]));
+                    }
+                }
+                k += 1;
+            }
+        }
+        let s = detect(&img).unwrap();
+        assert_eq!(s.candidates.len(), MAX_CANDIDATES);
+        assert!(
+            s.candidates
+                .windows(2)
+                .all(|p| p[0].area_ratio >= p[1].area_ratio)
+        );
+        assert_eq!(s.candidates[0].bbox, s.bbox);
+    }
+
     #[test]
     fn a_background_only_image_has_no_subject() {
         let img = RgbaImage::from_pixel(200, 200, Rgba([250, 250, 248, 255]));

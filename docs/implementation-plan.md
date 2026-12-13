@@ -324,3 +324,4 @@ P1「性能」9 件 = Phase 14〜16）の中身は §5 にある。
 | 29 | Phase 48: 引数の誤りも `--json` なら JSON で返す | [29-phase-48.md](phases/29-phase-48.md) |
 | 30 | Phase 49: 切り抜いた商品ごとに batch の spec から 1 枚を組む（`compose`） | [30-phase-49.md](phases/30-phase-49.md) |
 | 31 | Phase 50: kiri-review の画像処理を kiri 自身で行う（`kiri crop` / `kiri compare`） | [31-phase-50.md](phases/31-phase-50.md) |
+| 32 | Phase 51: 写真に商品が 2 つ以上あるとき、候補を全部返す（`subject.candidates` / `MULTIPLE_SUBJECTS`） | [32-phase-51.md](phases/32-phase-51.md) |

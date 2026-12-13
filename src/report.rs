@@ -212,6 +212,31 @@ pub struct SubjectReport {
     /// `confidence` の判定は**どちらでも同じもの**を通るので、2 つの
     /// `high` は同じ意味を持つ
     pub source: &'static str,
+    /// 主体の候補。背景色から遠い画素の塊のうち画像の 1% 以上のものを、
+    /// 面積の大きい順に最大 8 個。**先頭は主体そのもの**（`bbox` と同じ矩形）。
+    ///
+    /// 写真に商品が 2 つ以上あるとき、どれを残すかを選ぶための一覧である。
+    /// 選んだ候補の `normalized_bbox` を `--bbox <値> --normalized` へ渡せば、
+    /// その 1 つだけを切り抜ける。主体の塊が 1% に届かなければ空（キーは常に出す）
+    pub candidates: Vec<SubjectCandidateReport>,
+}
+
+/// 主体の候補 1 つ（`subject.candidates[]`）。
+///
+/// **判定（`confidence`）は持たない。** 候補は「ここに何かがある」を言うだけで、
+/// どれが商品か、どれを残すかは利用者が決める。
+#[derive(Debug, Serialize)]
+pub struct SubjectCandidateReport {
+    /// 原寸座標での外接矩形 [x1, y1, x2, y2]
+    pub bbox: [u32; 4],
+    /// `--bbox <これ> --normalized` にそのまま渡せる正規化座標
+    pub normalized_bbox: [f64; 4],
+    /// この塊が画像に占める割合
+    pub area_ratio: f64,
+    /// この塊の平均色と背景色の色差(ΔE)
+    pub delta_e: f64,
+    /// この塊が画像の外周に接しているか
+    pub touches_edge: bool,
 }
 
 /// モデルが走ったときだけ出る、推論そのものの報告。

@@ -957,6 +957,7 @@ mod tests {
             border: crate::cutout::DEFAULT_BORDER,
             touches_edge: false,
             confidence,
+            candidates: vec![],
         }
     }
 

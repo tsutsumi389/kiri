@@ -78,6 +78,12 @@ pub fn run(args: &InfoArgs) -> Result<InfoReport> {
             subject_source,
         ));
     }
+    // **商品が 2 つ以上写っていれば、どれを残すかを選べるように言う。**
+    // 主体を 1 つに絞る問い（`confidence`）はこの構図で Low になり、矩形を
+    // 勧めない。それは正しいが、「商品が無い」と読まれると選ぶ手が消える。
+    // 背景が均一かどうかに依らず出す——均一な背景の 2 商品は、ほかに何も
+    // 警告が出ない
+    warnings.extend(subject.as_ref().and_then(multiple_subjects_warning));
     // 場を諦めたことは `info` でも黙らない。`background.model` が `field` を
     // 求めたのに `flat` と出ている理由は、この 1 行にしか書いていない
     warnings.extend(analysis.field_skipped.clone());
@@ -241,6 +247,39 @@ fn low_uniformity_warnings(
     }
 }
 
+/// 商品と呼べる塊が 2 つ以上あれば `MULTIPLE_SUBJECTS` を組む。
+///
+/// hint には**先頭（最も大きい）候補の `--bbox` をそのまま書く。** どれを
+/// 残すかは kiri には決められないが、書ける形の例を 1 つ示せば、ほかの候補も
+/// 同じ形で `data.candidates` から書ける。
+fn multiple_subjects_warning(s: &SubjectHint) -> Option<Warning> {
+    let big = s.multiple_subjects()?;
+    let n = big.len();
+    let candidates: Vec<serde_json::Value> = big
+        .iter()
+        .map(|c| {
+            serde_json::json!({
+                "normalized_bbox": c.normalized_bbox.map(round4),
+                "area_ratio": round4(c.area_ratio),
+            })
+        })
+        .collect();
+    Some(
+        Warning::new(
+            WarningCode::MultipleSubjects,
+            format!("商品と思われる塊が {n} 個写っています。どれを残すかを選んでください"),
+        )
+        .with_hint(format!(
+            "1 つだけ切り抜くなら、subject.candidates から選んだ normalized_bbox を \
+             --bbox <値> --normalized へ渡してください（最も大きい候補なら \
+             --bbox {} --normalized）。全部を 1 枚に残すなら --bbox を付けずに切り抜きます",
+            bbox_argument(big[0].normalized_bbox)
+        ))
+        .with_data("count", n)
+        .with_data("candidates", candidates),
+    )
+}
+
 /// 信頼度 Low のときに何が足りなかったかを述べる。
 ///
 /// **どの理由でも `--bbox` は勧めない。** 勧めてよいのは High のときだけで、
@@ -260,6 +299,13 @@ fn low_confidence_hint(s: &SubjectHint) -> String {
             "主体を特定できませんでした（面積 {area:.1}%, 捕捉率 {capture:.1}%）。\
              単色背景で撮り直すことを検討してください"
         ),
+        // 塊が散っているのではなく、商品が複数ある。撮り直しを勧めるのは
+        // 誤りで、選ぶ手は `MULTIPLE_SUBJECTS` が言う
+        Some(LowReason::NotOneBlob) if s.multiple_subjects().is_some() => {
+            "商品と思われる塊が複数写っています（MULTIPLE_SUBJECTS）。\
+             残すものを subject.candidates から選んでください"
+                .to_string()
+        }
         // 背景そのものが粗く、閾値を超えた画素が画面中に散っている状態
         Some(LowReason::NotOneBlob) => format!(
             "背景と違う画素が画面に散っており（捕捉率 {capture:.1}%）、\
@@ -318,6 +364,7 @@ mod tests {
             border: crate::cutout::DEFAULT_BORDER,
             touches_edge: true,
             confidence,
+            candidates: vec![],
         }
     }
 

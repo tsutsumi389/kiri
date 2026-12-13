@@ -1139,6 +1139,16 @@ fn print_subject(subject: Option<&SubjectReport>) {
         },
         s.source
     );
+    // **候補が 2 つ以上あるときだけ並べる。** 1 つなら上の行と同じ矩形である。
+    // 先頭は主体そのものなので、2 つ目から書く
+    for (i, c) in s.candidates.iter().enumerate().skip(1) {
+        println!(
+            "  候補 {}    {}  (面積 {:.1}%)",
+            i + 1,
+            bbox_argument(c.normalized_bbox),
+            c.area_ratio * 100.0
+        );
+    }
     // **傾きは測れたときだけ 1 行増やす。** 測れなかった（丸いものなど）を
     // 「0 度」と書くと、傾いていないと測り切ったように読める
     if let Some(deg) = s.level_rotation {

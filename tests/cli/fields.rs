@@ -1174,3 +1174,116 @@ fn the_subject_verdicts_do_not_flip_between_the_two_background_models() {
         }
     }
 }
+
+/// **`MULTIPLE_SUBJECTS` は較正表の「商品が 2 つ」にだけ出る。**
+///
+/// 小道具・影の帯・汚染された外周・散った雑音のどれにも出してはならない——
+/// 出せば、商品が 1 つの写真で「どれを残すか選べ」と迫ることになる。
+/// 候補の先頭が主体そのものであることも全行で問う。
+#[test]
+fn multiple_subjects_is_reported_only_for_the_two_product_scene() {
+    for (name, image, _) in common::subject_scenes() {
+        let dir = fixture_dir();
+        let input = write_png(dir.path(), "s.png", &image);
+        let v = json_stdout(
+            &kiri()
+                .args(["info", input.to_str().unwrap(), "--json"])
+                .output()
+                .unwrap(),
+        );
+        let s = &v["subject"];
+        let candidates = s["candidates"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name}: candidates が配列でない: {s}"));
+        if let Some(first) = candidates.first() {
+            assert_eq!(first["bbox"], s["bbox"], "{name}: 先頭が主体でない: {s}");
+        }
+        let multiple = has_warning(&v, "MULTIPLE_SUBJECTS");
+        let want = name == "商品が 2 つ";
+        assert_eq!(
+            multiple, want,
+            "{name}: MULTIPLE_SUBJECTS が {multiple}: {v}"
+        );
+        if want {
+            let w = v["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|w| w["code"] == "MULTIPLE_SUBJECTS")
+                .unwrap();
+            assert_eq!(w["data"]["count"], 2, "{w}");
+            assert_eq!(candidates.len(), 2, "{s}");
+            // hint は最も大きい候補の --bbox をそのまま書く
+            let hint = w["hint"].as_str().unwrap();
+            assert!(
+                hint.contains("--bbox ") && hint.contains("--normalized"),
+                "{hint}"
+            );
+            // 行の継ぎ目で空白が溜まっていないこと（貼り付けて読む文面である）
+            assert!(!hint.contains("  "), "{hint}");
+        }
+    }
+}
+
+/// 選んだ候補の矩形をそのまま `cutout --bbox` に渡すと、その 1 つだけが残る。
+#[test]
+fn a_chosen_candidate_cuts_out_only_that_product() {
+    let (_, image, _) = common::subject_scenes()
+        .into_iter()
+        .find(|(name, _, _)| *name == "商品が 2 つ")
+        .unwrap();
+    let dir = fixture_dir();
+    let input = write_png(dir.path(), "two.png", &image);
+    let v = json_stdout(
+        &kiri()
+            .args(["info", input.to_str().unwrap(), "--json"])
+            .output()
+            .unwrap(),
+    );
+    let candidates = v["subject"]["candidates"].as_array().unwrap();
+    let all = json_stdout(
+        &kiri()
+            .args([
+                "cutout",
+                input.to_str().unwrap(),
+                "-o",
+                dir.path().join("all.png").to_str().unwrap(),
+                "--dry-run",
+                "--json",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let all_fg = all["mask"]["foreground_ratio"].as_f64().unwrap();
+    for c in candidates {
+        let bbox = c["normalized_bbox"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_f64().unwrap().to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let one = json_stdout(
+            &kiri()
+                .args([
+                    "cutout",
+                    input.to_str().unwrap(),
+                    "-o",
+                    dir.path().join("one.png").to_str().unwrap(),
+                    "--bbox",
+                    &bbox,
+                    "--normalized",
+                    "--dry-run",
+                    "--json",
+                ])
+                .output()
+                .unwrap(),
+        );
+        let fg = one["mask"]["foreground_ratio"].as_f64().unwrap();
+        // 2 つのうち 1 つだけが残る（半分前後）
+        assert!(
+            (fg / all_fg - 0.5).abs() < 0.08,
+            "{bbox}: 1 つだけ残っていない: {fg} / {all_fg}"
+        );
+    }
+}

@@ -178,6 +178,23 @@ pub(super) fn entries() -> Vec<FieldEntry> {
             notes: Some("--bbox <値> --normalized へそのまま渡せる並びになっている"),
         },
         FieldEntry {
+            path: "subject.candidates",
+            appears_in: both(),
+            unit: "list",
+            nullable: false,
+            null_means: None,
+            warns: vec![],
+            gates: None,
+            summary: "主体の候補。背景色から遠い画素の塊のうち画像の 1% 以上を、面積の大きい順に最大 8 個",
+            notes: Some(
+                "先頭は主体そのもの（subject.bbox と同じ矩形）。要素は bbox / normalized_bbox / \
+                 area_ratio / delta_e / touches_edge で、confidence は持たない——どれが商品か、\
+                 どれを残すかは利用者が決める。選んだ候補の normalized_bbox を --bbox <値> \
+                 --normalized へ渡せば、その 1 つだけを切り抜ける。5% 以上の候補が 2 つ以上あり、\
+                 合わせて閾値を越えた画素の 70% 以上を占めれば info が MULTIPLE_SUBJECTS を出す",
+            ),
+        },
+        FieldEntry {
             path: "subject.level_rotation",
             appears_in: both(),
             unit: "deg",

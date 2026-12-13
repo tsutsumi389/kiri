@@ -70,6 +70,7 @@ kiri info in.jpg --json
 - `background.uniformity` は背景がどれだけ 1 色か。低くても、kiri は照明ムラを場として扱える
 - `subject.normalized_bbox` / `subject.confidence` は商品の位置と、その推定の確からしさ
 - `warnings[].hint` が `--bbox ... --normalized` を勧めていれば、それを次の手で使う
+- `MULTIPLE_SUBJECTS` が出たら商品が 2 つ以上写っている。どれを残すかは利用者に確かめ、選んだ `subject.candidates[].normalized_bbox` を `--bbox <値> --normalized` へ渡す（全部残すなら `--bbox` なし）
 
 ### 3. 書き出さずに試し、preview を見る
 

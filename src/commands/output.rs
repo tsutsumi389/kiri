@@ -14,7 +14,7 @@ use crate::image_io::save;
 use crate::image_io::{IccPolicy, IccSignal, LoadedImage, OutputFormat};
 use crate::report::{
     BackgroundReport, Dimensions, Manifest, ManifestItem, OutputReport, PerimeterDeltaE,
-    PerimeterTexture, ProcessReport, SCHEMA_VERSION, SubjectReport,
+    PerimeterTexture, ProcessReport, SCHEMA_VERSION, SubjectCandidateReport, SubjectReport,
 };
 use crate::warning::{Warning, WarningCode};
 
@@ -184,6 +184,17 @@ pub fn subject_report(subject: &SubjectHint, source: &'static str) -> SubjectRep
         level_fill_ratio: subject.level_fill_ratio.map(round4),
         border: subject.border,
         confidence: subject.confidence,
+        candidates: subject
+            .candidates
+            .iter()
+            .map(|c| SubjectCandidateReport {
+                bbox: c.bbox,
+                normalized_bbox: c.normalized_bbox.map(round4),
+                area_ratio: round4(c.area_ratio),
+                delta_e: round4(c.delta_e),
+                touches_edge: c.touches_edge,
+            })
+            .collect(),
     }
 }
 

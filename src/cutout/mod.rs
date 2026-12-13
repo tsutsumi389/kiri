@@ -1803,6 +1803,7 @@ mod tests {
             border: DEFAULT_BORDER,
             touches_edge: true,
             confidence,
+            candidates: vec![],
         }
     }
 

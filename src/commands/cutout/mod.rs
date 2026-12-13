@@ -47,7 +47,7 @@ use side_outputs::{check_side_outputs, write_debug_mask, write_preview};
 use tilt::{apply_rotation, resolve_rotate};
 
 pub(crate) use canvas::content_bounds;
-pub use colour::{ColourProbe, ColourTask, colour_proxy};
+pub use colour::{ColourProbe, ColourTask, ProbeRecord, colour_proxy};
 pub use constraints::resolve_bbox;
 
 pub fn run(args: &CutoutArgs) -> Result<CutoutReport> {

@@ -4,6 +4,7 @@
 //! 残りを処理し切るほうが有用であるため。失敗があれば終了コードで知らせる。
 
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::Instant;
 
 use rayon::prelude::*;
@@ -16,7 +17,7 @@ use crate::cli::{
 use crate::color::match_color;
 use crate::color::normalize::NormalizeMode;
 use crate::commands::batch_compose::Plan;
-use crate::commands::batch_state::{FileHashes, Fnv64, State};
+use crate::commands::batch_state::{FileHashes, Fnv64, Measured, State, Survey, spell};
 use crate::commands::cutout::{ColourProbe, ColourTask};
 use crate::commands::{cutout, output};
 use crate::compliance::FailOn;
@@ -100,7 +101,12 @@ pub fn run(args: &BatchArgs) -> Result<BatchReport> {
     // **pass 1。** `--dry-run` でも走る（`--max-bytes` の品質探索が dry-run でも
     // 走るのと同じ規約で、1 バイトも書かずに「何が起きるか」を返すのが
     // その旗の約束である）
-    let (set, set_warnings) = resolve_set(&spec, &base, pool.as_ref());
+    //
+    // **測った見立ては記録に持たせ、前回と同じ材料の項目は測り直さない**（`Surveys`）。
+    // `set` のある spec は、全点が前回のままでも目標と色の基準を決めるために
+    // 全点を decode していた（60 点で 2.1 秒）
+    let surveys = Surveys::new(&spec, &base, state.as_ref(), &hashes);
+    let (set, set_warnings) = resolve_set(&spec, &base, pool.as_ref(), &surveys);
 
     // **`set` の目標は指紋に入れる。** 中央値で決めた T は全点で決まるので、
     // 1 枚の差し替えで T が動けば全点の指紋が変わり、セット全体がやり直しになる。
@@ -145,9 +151,13 @@ pub fn run(args: &BatchArgs) -> Result<BatchReport> {
         let settings = item.settings.merged_over(&spec.defaults);
         let output_key = output.display().to_string();
 
+        let is_reference = matches!(task, Some(ColourTask::Reference { .. }));
         // **前回と同じ項目は処理しない。** 前回の結果をそのまま返す
         if let (Some(state), Some(fp)) = (state.as_ref(), fp) {
             if let Some(record) = state.unchanged(&output_key, fp) {
+                // 前回の記録に見立てが無ければ（Phase 51 より前の記録）、今回測った
+                // ものを書き足す。次の実行で測り直さずに済む
+                state.amend(&output_key, surveys.get(index_of(item)), None);
                 let report = BatchItemReport {
                     input: input.display().to_string(),
                     output: output_key,
@@ -229,7 +239,11 @@ pub fn run(args: &BatchArgs) -> Result<BatchReport> {
         // **書き終えたらすぐ記録する。** 実行が途中で止まっても、ここまでの
         // 項目は次の実行で飛ばせる
         if let (Some(state), Some(fp)) = (state.as_ref(), fp) {
-            state.record(fp, &report);
+            let reference = probe
+                .as_ref()
+                .filter(|_| is_reference)
+                .map(ColourProbe::to_record);
+            state.record(fp, &report, surveys.get(index_of(item)), reference);
         }
         (report, probe)
     };
@@ -245,7 +259,7 @@ pub fn run(args: &BatchArgs) -> Result<BatchReport> {
                 source: "specified",
                 pick: None,
             },
-            None => pick_reference(&spec, &base, pool.as_ref()),
+            None => pick_reference(&spec, &base, pool.as_ref(), &surveys),
         };
         (mode, choice)
     });
@@ -313,9 +327,29 @@ pub fn run(args: &BatchArgs) -> Result<BatchReport> {
                     .enumerate()
                     .any(|(i, item)| i != index && !unchanged(item, item_fp(item, true)));
                 if others_pending {
-                    probe = in_pool(pool.as_ref(), || {
-                        reference_probe(&base, &spec, index, placement, &reference_input)
-                    });
+                    let output = batch::resolve(&base, &reference_item.output)
+                        .display()
+                        .to_string();
+                    // **前回の記録に基準の署名があれば、切り抜き直さない。** 基準を
+                    // 飛ばせたということは、指紋（入力・設定・基準の役）が前回と
+                    // 同じなので、切り抜き直しても同じ署名になる
+                    let recorded = state
+                        .as_ref()
+                        .and_then(|s| s.reference_probe(&output))
+                        .and_then(ColourProbe::from_record);
+                    probe = match recorded {
+                        Some(recorded) => Some(recorded),
+                        None => {
+                            let fresh = in_pool(pool.as_ref(), || {
+                                reference_probe(&base, &spec, index, placement, &reference_input)
+                            });
+                            // 次の実行のために書き足す
+                            if let (Some(state), Some(p)) = (state.as_ref(), fresh.as_ref()) {
+                                state.amend(&output, None, Some(p.to_record()));
+                            }
+                            fresh
+                        }
+                    };
                     measured = probe.is_some();
                 }
             }
@@ -434,16 +468,19 @@ fn pick_reference(
     spec: &batch::BatchSpec,
     base: &Path,
     pool: Option<&rayon::ThreadPool>,
+    surveys: &Surveys,
 ) -> ReferenceChoice {
-    let probes: Vec<Option<ColourProbe>> = map_items(pool, &spec.items, |item| {
-        let input = batch::resolve(base, &item.input);
-        let output = batch::resolve(base, &item.output);
-        let settings = item.settings.merged_over(&spec.defaults);
-        let args = to_cutout_args(base, &input, &output, &settings, true, true).ok()?;
-        // pass 1 と同じく、panic した項目は「測れなかった」として基準の候補から外す
-        panic_guard::catch_value(|| cutout::colour_proxy(&args))
-            .ok()
-            .flatten()
+    let probes: Vec<Option<ColourProbe>> = map_indexed(pool, &spec.items, |i, item| {
+        surveys.colour(i, || {
+            let input = batch::resolve(base, &item.input);
+            let output = batch::resolve(base, &item.output);
+            let settings = item.settings.merged_over(&spec.defaults);
+            let args = to_cutout_args(base, &input, &output, &settings, true, true).ok()?;
+            // pass 1 と同じく、panic した項目は「測れなかった」として基準の候補から外す
+            panic_guard::catch_value(|| cutout::colour_proxy(&args))
+                .ok()
+                .flatten()
+        })
     });
     let views: Vec<_> = probes
         .iter()
@@ -637,6 +674,151 @@ fn reference_probe(
     .and_then(|(_, probe)| probe)
 }
 
+/// pass 1 の見立てを項目ごとに持つ（`--state` のある実行で、記録から引き継ぐ）。
+///
+/// **鍵は測りの材料だけで作る**（`survey_key`）。前回と鍵が同じ項目は記録の値を
+/// 使い、違えば測って今回の記録に書く。`--state` の無い実行では毎回測る
+/// （これまでどおり）。
+struct Surveys {
+    /// 項目ごとの見立て。`--state` が無ければ `None`
+    slots: Vec<Option<Mutex<Survey>>>,
+}
+
+impl Surveys {
+    fn new(
+        spec: &batch::BatchSpec,
+        base: &Path,
+        state: Option<&State>,
+        hashes: &FileHashes,
+    ) -> Surveys {
+        let slots = spec
+            .items
+            .iter()
+            .map(|item| {
+                let state = state?;
+                // 入力を読めなければ鍵が作れない。その項目は毎回測る（本当の失敗は
+                // pass 2 が項目ごとに言う）
+                let key = survey_key(base, item, &spec.defaults, hashes)?;
+                let output = batch::resolve(base, &item.output).display().to_string();
+                let survey = state.survey(&output, key).cloned().unwrap_or(Survey {
+                    key: spell(key),
+                    ..Survey::default()
+                });
+                Some(Mutex::new(survey))
+            })
+            .collect();
+        Surveys { slots }
+    }
+
+    /// `index` の項目の主体の矩形。記録にあればそれを、無ければ `measure` で測って覚える
+    fn subject(
+        &self,
+        index: usize,
+        measure: impl FnOnce() -> Option<[f64; 4]>,
+    ) -> Option<[f64; 4]> {
+        let Some(slot) = self.slots.get(index).and_then(Option::as_ref) else {
+            return measure();
+        };
+        let mut survey = lock(slot);
+        if let Some(m) = survey.subject.as_ref() {
+            return m.value.map(|bits| bits.map(f64::from_bits));
+        }
+        let value = measure();
+        survey.subject = Some(Measured {
+            value: value.map(|b| b.map(f64::to_bits)),
+        });
+        value
+    }
+
+    /// `index` の項目の色の見立て。記録にあればそれを、無ければ `measure` で測って覚える
+    fn colour(
+        &self,
+        index: usize,
+        measure: impl FnOnce() -> Option<ColourProbe>,
+    ) -> Option<ColourProbe> {
+        let Some(slot) = self.slots.get(index).and_then(Option::as_ref) else {
+            return measure();
+        };
+        let mut survey = lock(slot);
+        if let Some(m) = survey.colour.as_ref() {
+            // 「測ったが測れなかった」は測り直さない
+            let record = m.value.as_ref()?;
+            // 戻せない（壊れた）記録は使わずに測り直す
+            if let Some(probe) = ColourProbe::from_record(record) {
+                return Some(probe);
+            }
+        }
+        let value = measure();
+        survey.colour = Some(Measured {
+            value: value.as_ref().map(ColourProbe::to_record),
+        });
+        value
+    }
+
+    /// 記録に書く見立て。何も測っていなければ `None`（`set` の無い spec）
+    fn get(&self, index: usize) -> Option<Survey> {
+        let survey = lock(self.slots.get(index)?.as_ref()?).clone();
+        (survey.subject.is_some() || survey.colour.is_some()).then_some(survey)
+    }
+}
+
+/// 毒された鍵もそのまま使う。中身は測った値の入れ物で、ほかの項目の panic で
+/// 壊れることはない（測りの panic は `catch_value` が囲んでいる）。
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// 見立ての鍵。kiri の版・入力の中身・`defaults` を重ねた設定。
+///
+/// **出力先と `set` の目標は入れない**（項目の指紋との違い）。測りはどちらにも
+/// 依らないので、入れると目標が動いた実行で全点を測り直すことになる。設定は
+/// 測りに効かない欄（`quality` など）まで丸ごと入れる——効く欄だけを選ぶと、
+/// 測りが新しい欄を読み始めたときに鍵が追いつかない。設定を変えた項目を 1 点
+/// 測り直すだけなので、安全な側へ倒す。
+fn survey_key(
+    base: &Path,
+    item: &BatchItem,
+    defaults: &ItemSettings,
+    hashes: &FileHashes,
+) -> Option<u64> {
+    let settings = item.settings.merged_over(defaults);
+    let mut hasher = Fnv64::default();
+    hasher
+        .field(b"kiri batch survey")
+        .field(env!("CARGO_PKG_VERSION").as_bytes())
+        .field(format!("{settings:?}").as_bytes())
+        .field(
+            &hashes
+                .get(&batch::resolve(base, &item.input))?
+                .to_le_bytes(),
+        );
+    Some(hasher.finish())
+}
+
+/// `map_items` の、項目の番号も渡す版。
+fn map_indexed<T: Send>(
+    pool: Option<&rayon::ThreadPool>,
+    items: &[BatchItem],
+    f: impl Fn(usize, &BatchItem) -> T + Sync + Send,
+) -> Vec<T> {
+    match pool {
+        None => items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| f(i, item))
+            .collect(),
+        Some(pool) => pool.install(|| {
+            items
+                .par_iter()
+                .enumerate()
+                .map(|(i, item)| f(i, item))
+                .collect()
+        }),
+    }
+}
+
 /// 全項目を（建ててあればプールの上で）回す。
 ///
 /// **pass 1 と pass 2 で同じ 1 本を通す。** `par_iter` は入力順を保つので、
@@ -685,6 +867,7 @@ fn resolve_set(
     spec: &batch::BatchSpec,
     base: &Path,
     pool: Option<&rayon::ThreadPool>,
+    surveys: &Surveys,
 ) -> (Option<ResolvedSet>, Vec<Warning>) {
     let Some(set) = spec.set.as_ref() else {
         return (None, Vec::new());
@@ -709,17 +892,15 @@ fn resolve_set(
 
     // panic した項目は「測れなかった」に数える。本当の失敗は pass 2 が
     // その項目で `INTERNAL_ERROR` として報告する
-    let measured: Vec<f64> = map_items(pool, &spec.items, |item| {
-        panic_guard::catch_value(|| {
-            occupancy(
-                &item.settings.merged_over(&spec.defaults),
-                base,
-                item,
-                align,
-            )
-        })
-        .ok()
-        .flatten()
+    let measured: Vec<f64> = map_indexed(pool, &spec.items, |i, item| {
+        let bbox = surveys.subject(i, || {
+            panic_guard::catch_value(|| {
+                subject_bbox(&item.settings.merged_over(&spec.defaults), base, item)
+            })
+            .ok()
+            .flatten()
+        })?;
+        occupancy(bbox, align)
     })
     .into_iter()
     .flatten()
@@ -763,24 +944,28 @@ fn resolve_set(
     }
 }
 
-/// 1 点の占有率を測る。**測れなければ `None`。**
+/// 1 点の主体の `normalized_bbox` を測る。**測れなければ `None`。**
 ///
-/// `align` で見る辺が変わる。どちらも `normalized_bbox`（自分の枠に対する
-/// 割合）から採るので**無次元**で、寸法の違う画像どうしを比べられる。
-fn occupancy(
-    settings: &ItemSettings,
-    base: &Path,
-    item: &BatchItem,
-    align: batch::SetAlign,
-) -> Option<f64> {
+/// 記録に持たせるのはこちら（`align` に依らない）で、占有率は `occupancy` が
+/// ここから出す。`align` を変えても測り直さずに済む。
+fn subject_bbox(settings: &ItemSettings, base: &Path, item: &BatchItem) -> Option<[f64; 4]> {
     let input = batch::resolve(base, &item.input);
     // **読み込みの設定は pass 2 と同じもの（`color_opts`）を使う。**
     // `color_convert` を取り違えると、測った画素と切り抜く画素が違う色空間になる
     let loaded = load::load_with(&input, &color_opts(settings).to_load_options()).ok()?;
     let border = settings.border.unwrap_or(DEFAULT_BORDER);
-    let bbox = see_background(&loaded.image, border)
-        .subject?
-        .normalized_bbox;
+    Some(
+        see_background(&loaded.image, border)
+            .subject?
+            .normalized_bbox,
+    )
+}
+
+/// 1 点の占有率。**測れなければ `None`。**
+///
+/// `align` で見る辺が変わる。どちらも `normalized_bbox`（自分の枠に対する
+/// 割合）から採るので**無次元**で、寸法の違う画像どうしを比べられる。
+fn occupancy(bbox: [f64; 4], align: batch::SetAlign) -> Option<f64> {
     let value = match align {
         batch::SetAlign::Height => bbox[3] - bbox[1],
         batch::SetAlign::Bbox => (bbox[2] - bbox[0]).max(bbox[3] - bbox[1]),
